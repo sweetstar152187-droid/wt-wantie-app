@@ -18,6 +18,8 @@ db.exec(`
     id INTEGER PRIMARY KEY CHECK (id = 1),
     name TEXT NOT NULL,
     address TEXT NOT NULL,
+    hours TEXT NOT NULL DEFAULT '24H 全天候开放',
+    notice TEXT NOT NULL DEFAULT '0 现场推销 · 扫码 3 秒入馆',
     current_people INTEGER NOT NULL DEFAULT 18,
     max_capacity INTEGER NOT NULL DEFAULT 60,
     updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
@@ -40,7 +42,9 @@ db.exec(`
     phone TEXT UNIQUE NOT NULL,
     name TEXT NOT NULL,
     password_hash TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT 'member', -- 'member' | 'admin'
+    role TEXT NOT NULL DEFAULT 'member',
+    status TEXT NOT NULL DEFAULT 'active', -- 'active' | 'paused'
+    notes TEXT NOT NULL DEFAULT '',
     plan_name TEXT NOT NULL DEFAULT '黑曜年卡',
     days_left INTEGER NOT NULL DEFAULT 180,
     pt_sessions INTEGER NOT NULL DEFAULT 6,
@@ -53,13 +57,23 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
   );
 
+  CREATE TABLE IF NOT EXISTS coaches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    specialty TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+  );
+
   CREATE TABLE IF NOT EXISTS classes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    day_offset INTEGER NOT NULL DEFAULT 0, -- 0=今天, 1=明天, 2=后天
+    day_offset INTEGER NOT NULL DEFAULT 0,
     day_label TEXT NOT NULL,
     time_range TEXT NOT NULL,
     title TEXT NOT NULL,
-    category TEXT NOT NULL, -- 'group' | 'pt' | 'rehab'
+    category TEXT NOT NULL,
     coach TEXT NOT NULL,
     room TEXT NOT NULL,
     capacity INTEGER NOT NULL DEFAULT 8,
@@ -83,8 +97,11 @@ db.exec(`
     name TEXT NOT NULL,
     price INTEGER NOT NULL,
     unit TEXT NOT NULL,
+    days_grant INTEGER NOT NULL DEFAULT 30,
+    pt_grant INTEGER NOT NULL DEFAULT 0,
     description TEXT NOT NULL,
     featured INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
     sort_order INTEGER NOT NULL DEFAULT 0
   );
 
@@ -98,59 +115,99 @@ db.exec(`
     status TEXT NOT NULL DEFAULT 'new', -- 'new' | 'contacted' | 'converted'
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
   );
+
+  CREATE TABLE IF NOT EXISTS transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    member_name TEXT NOT NULL,
+    member_no TEXT NOT NULL DEFAULT '',
+    item_name TEXT NOT NULL,
+    amount REAL NOT NULL,
+    pay_method TEXT NOT NULL DEFAULT '微信转账',
+    operator TEXT NOT NULL DEFAULT 'WT 店长',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+  );
+
+  CREATE TABLE IF NOT EXISTS checkins (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    member_no TEXT NOT NULL,
+    member_name TEXT NOT NULL,
+    method TEXT NOT NULL DEFAULT '动态门禁码',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+  );
 `);
 
+// Safe non-destructive schema migrations for existing SQLite files
+function ensureColumn(table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+  if (!cols.includes(column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+ensureColumn('store_status', 'hours', "TEXT NOT NULL DEFAULT '24H 全天候开放'");
+ensureColumn('store_status', 'notice', "TEXT NOT NULL DEFAULT '0 现场推销 · 扫码 3 秒入馆'");
+ensureColumn('users', 'status', "TEXT NOT NULL DEFAULT 'active'");
+ensureColumn('users', 'notes', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('plans', 'days_grant', 'INTEGER NOT NULL DEFAULT 30');
+ensureColumn('plans', 'pt_grant', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('plans', 'enabled', 'INTEGER NOT NULL DEFAULT 1');
+
 function seedIfEmpty() {
-  const storeCount = db.prepare('SELECT COUNT(*) AS c FROM store_status').get().c;
-  if (storeCount === 0) {
+  if (db.prepare('SELECT COUNT(*) AS c FROM store_status').get().c === 0) {
     db.prepare(`
-      INSERT INTO store_status (id, name, address, current_people, max_capacity)
-      VALUES (1, 'WT·顽铁 静安旗舰', '静安核心商圈 24H 极简铁馆', 18, 60)
+      INSERT INTO store_status (id, name, address, hours, notice, current_people, max_capacity)
+      VALUES (1, 'WT·顽铁 静安旗舰', '静安核心商圈 24H 极简铁馆', '24H 全天候开放', '0 现场推销 · 扫码 3 秒入馆', 18, 60)
     `).run();
   }
 
-  const zoneCount = db.prepare('SELECT COUNT(*) AS c FROM equipment_zones').get().c;
-  if (zoneCount === 0) {
-    const insertZone = db.prepare(`
+  if (db.prepare('SELECT COUNT(*) AS c FROM equipment_zones').get().c === 0) {
+    const ins = db.prepare(`
       INSERT INTO equipment_zones (muscle_key, label_zh, title, rack_name, free_count, total_count, preset_moves, sort_order)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    const zones = [
+    [
       ['chest', '胸', '胸大肌 Chest', 'Hammer 奥杆卧推凳', 3, 4, '平板杠铃卧推 4×6 · 上斜哑铃推举 4×10', 1],
       ['lats', '背', '背阔肌 Lats', '高位下拉 & 负重引体区', 4, 5, '负重引体 4×8 · 杠铃俯身划船 4×10', 2],
       ['quads', '腿', '股四头肌 Quads', 'Eleiko IPF 竞赛深蹲架', 4, 6, '颈后杠铃深蹲 5×5 · 哈克深蹲 4×10', 3],
       ['shoulders', '肩', '三角肌 Shoulders', '纯黑滚花哑铃墙 2.5–60kg', 8, 10, '坐姿推举 4×10 · 侧平举递减 4×15', 4],
       ['core', '核心', '核心腹肌 Core', '功能铁区 B 悬垂架', 4, 4, '悬垂举腿 4×12 · 龙门架抗旋推举 3×12', 5],
-    ];
-    for (const z of zones) insertZone.run(...z);
+    ].forEach((z) => ins.run(...z));
   }
 
-  const userCount = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
-  if (userCount === 0) {
+  if (db.prepare('SELECT COUNT(*) AS c FROM coaches').get().c === 0) {
+    const ins = db.prepare('INSERT INTO coaches (name, title, specialty, phone) VALUES (?, ?, ?, ?)');
+    ins.run('陈野', '力量主教练', '三大项 SBD 力量举 / 增肌周期', '13800010001');
+    ins.run('陆川', '体能认证师', '功能性减脂 / 臀腿力量塑形', '13800010002');
+    ins.run('林溪', '运动康复师', '肩髋体态矫正 / 筋膜恢复', '13800010003');
+  }
+
+  if (db.prepare('SELECT COUNT(*) AS c FROM users').get().c === 0) {
     const adminPass = process.env.ADMIN_PASSWORD || 'wt2026';
-    const insertUser = db.prepare(`
-      INSERT INTO users (member_no, phone, name, password_hash, role, plan_name, days_left, pt_sessions, weekly_volume, streak_days, rank_percent, bench_kg, squat_kg, deadlift_kg)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const ins = db.prepare(`
+      INSERT INTO users (member_no, phone, name, password_hash, role, status, notes, plan_name, days_left, pt_sessions, weekly_volume, streak_days, rank_percent, bench_kg, squat_kg, deadlift_kg)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    insertUser.run('WT-0001', 'admin', 'WT 店长', hashPassword(adminPass), 'admin', '黑曜管理权限', 999, 0, 0, 30, 1, 110, 150, 190);
-    insertUser.run('WT-0418', '13800138000', '陈默', hashPassword('123456'), 'member', 'OBSIDIAN PASS · 黑曜年卡', 214, 6, 34200, 12, 8, 102.5, 145.0, 185.0);
-    insertUser.run('WT-0421', '13900139000', '顾言', hashPassword('123456'), 'member', '顽铁月度畅练卡', 14, 2, 18600, 6, 22, 85.0, 120.0, 155.0);
-    insertUser.run('WT-0435', '13700137000', '林屿', hashPassword('123456'), 'member', '黑曜年卡', 302, 10, 26400, 9, 14, 70.0, 105.0, 130.0);
+    ins.run('WT-0001', 'admin', 'WT 店长', hashPassword(adminPass), 'admin', 'active', '系统主管理员', '黑曜管理权限', 999, 0, 0, 30, 1, 110, 150, 190);
+    ins.run('WT-0418', '13800138000', '陈默', hashPassword('123456'), 'member', 'active', '力量举高阶会员，偏好晚间 19:00', '黑曜限量年卡', 214, 6, 34200, 12, 8, 102.5, 145.0, 185.0);
+    ins.run('WT-0421', '13900139000', '顾言', hashPassword('123456'), 'member', 'active', '即将到期，建议推送续卡优惠', '顽铁月度畅练卡', 9, 2, 18600, 6, 22, 85.0, 120.0, 155.0);
+    ins.run('WT-0435', '13700137000', '林屿', hashPassword('123456'), 'member', 'active', '减脂塑形私教客户', '黑曜限量年卡', 302, 10, 26400, 9, 14, 70.0, 105.0, 130.0);
+    ins.run('WT-0439', '13600136000', '许安然', hashPassword('123456'), 'member', 'paused', '出差停卡 14 天', '顽铁月度畅练卡', 21, 0, 9800, 3, 35, 50.0, 75.0, 90.0);
   }
 
-  const classCount = db.prepare('SELECT COUNT(*) AS c FROM classes').get().c;
-  if (classCount === 0) {
-    const insertClass = db.prepare(`
+  if (db.prepare('SELECT COUNT(*) AS c FROM classes').get().c === 0) {
+    const ins = db.prepare(`
       INSERT INTO classes (day_offset, day_label, time_range, title, category, coach, room, capacity, booked_count, checked_in_count)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    insertClass.run(0, '今天', '19:00–19:50', 'SBD 力量技术精雕小班', 'group', '陈野 · 力量主教练', '自由铁区 A', 8, 6, 4);
-    insertClass.run(0, '今天', '20:15–21:05', '高强度心肺代谢循环', 'group', '陆川 · 体能认证师', '功能铁区 B', 10, 6, 2);
-    insertClass.run(0, '今天', '21:15–22:00', '深度筋膜与肩髋恢复', 'rehab', '林溪 · 运动康复师', '静谧恢复室', 8, 8, 0);
-    insertClass.run(1, '明天', '18:30–19:30', '1v1 三大项动作精雕私教', 'pt', '陈野 · 力量主教练', '私教专属台 02', 1, 0, 0);
-    insertClass.run(1, '明天', '19:45–20:35', '臀腿后链力量专项', 'group', '陆川 · 体能认证师', '自由铁区 A', 8, 3, 0);
+    ins.run(0, '今天', '19:00–19:50', 'SBD 力量技术精雕小班', 'group', '陈野 · 力量主教练', '自由铁区 A', 8, 6, 4);
+    ins.run(0, '今天', '20:15–21:05', '高强度心肺代谢循环', 'group', '陆川 · 体能认证师', '功能铁区 B', 10, 6, 2);
+    ins.run(0, '今天', '21:15–22:00', '深度筋膜与肩髋恢复', 'rehab', '林溪 · 运动康复师', '静谧恢复室', 8, 8, 0);
+    ins.run(1, '明天', '18:30–19:30', '1v1 三大项动作精雕私教', 'pt', '陈野 · 力量主教练', '私教专属台 02', 1, 0, 0);
+    ins.run(1, '明天', '19:45–20:35', '臀腿后链力量专项', 'group', '陆川 · 体能认证师', '自由铁区 A', 8, 3, 0);
 
-    // Default booking for demo member 陈默
     const demoUser = db.prepare("SELECT id FROM users WHERE phone = '13800138000'").get();
     const firstClass = db.prepare('SELECT id FROM classes ORDER BY id ASC LIMIT 1').get();
     if (demoUser && firstClass) {
@@ -158,24 +215,50 @@ function seedIfEmpty() {
     }
   }
 
-  const planCount = db.prepare('SELECT COUNT(*) AS c FROM plans').get().c;
-  if (planCount === 0) {
-    const insertPlan = db.prepare(`
-      INSERT INTO plans (code, tag, name, price, unit, description, featured, sort_order)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  if (db.prepare('SELECT COUNT(*) AS c FROM plans').get().c === 0) {
+    const ins = db.prepare(`
+      INSERT INTO plans (code, tag, name, price, unit, days_grant, pt_grant, description, featured, enabled, sort_order)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
     `);
-    insertPlan.run('single', 'SINGLE PASS', '单日体验通行', 39, '/ 24H', '24H 内不限次扫码进出，体验全馆竞赛器械与洗浴。', 0, 1);
-    insertPlan.run('monthly', 'MONTHLY TITANIUM', '顽铁月度畅练卡', 268, '/ 月', '全馆 24H 畅练 + 肌群实时查器械 + 免费力量精雕小班，随时可停。', 1, 2);
-    insertPlan.run('annual', 'ANNUAL OBSIDIAN', '黑曜限量年卡', 2480, '/ 年', '折合 ¥206/月 · 赠 4 次深度体测 + 45 天弹性请假停卡 + 专属徽章。', 0, 3);
-    insertPlan.run('pt12', '1v1 COACHING', '三大项力量私教 12 节', 3600, '/ 12节', '主教练 1v1 周期化力量精雕，含每次动作复盘与体态评估。', 0, 4);
+    ins.run('single', 'SINGLE PASS', '单日体验通行', 39, '/ 24H', 1, 0, '24H 内不限次扫码进出，体验全馆竞赛器械与洗浴。', 0, 1);
+    ins.run('monthly', 'MONTHLY TITANIUM', '顽铁月度畅练卡', 268, '/ 月', 30, 0, '全馆 24H 畅练 + 肌群实时查器械 + 免费力量精雕小班，随时可停。', 1, 2);
+    ins.run('annual', 'ANNUAL OBSIDIAN', '黑曜限量年卡', 2480, '/ 年', 365, 0, '折合 ¥206/月 · 赠 4 次深度体测 + 45 天弹性请假停卡 + 专属徽章。', 0, 3);
+    ins.run('pt12', '1v1 COACHING', '三大项力量私教 12 节', 3600, '/ 12节', 0, 12, '主教练 1v1 周期化力量精雕，含每次动作复盘与体态评估。', 0, 4);
+  } else {
+    // Backfill sensible grants for existing plans if migrated
+    db.prepare("UPDATE plans SET days_grant = 1, pt_grant = 0 WHERE code = 'single' AND days_grant = 30").run();
+    db.prepare("UPDATE plans SET days_grant = 365, pt_grant = 0 WHERE code = 'annual' AND days_grant = 30").run();
+    db.prepare("UPDATE plans SET days_grant = 0, pt_grant = 12 WHERE code = 'pt12' AND pt_grant = 0").run();
   }
 
-  const leadCount = db.prepare('SELECT COUNT(*) AS c FROM leads').get().c;
-  if (leadCount === 0) {
+  if (db.prepare('SELECT COUNT(*) AS c FROM leads').get().c === 0) {
     db.prepare(`
       INSERT INTO leads (name, phone, plan_interest, source, note, status)
       VALUES ('周嘉诚', '13611223344', '单日体验通行 ¥39', 'site', '想周六下午来体验深蹲架区', 'new')
     `).run();
+  }
+
+  if (db.prepare('SELECT COUNT(*) AS c FROM transactions').get().c === 0) {
+    const ins = db.prepare(`
+      INSERT INTO transactions (member_name, member_no, item_name, amount, pay_method, operator, note, created_at)
+      VALUES (?, ?, ?, ?, ?, 'WT 店长', ?, datetime('now', '+8 hours', ?))
+    `);
+    ins.run('陈默', 'WT-0418', '黑曜限量年卡', 2480, '微信转账', '续卡老会员', '-12 days');
+    ins.run('林屿', 'WT-0435', '三大项力量私教 12 节', 3600, '微信转账', '陈野教练跟进', '-5 days');
+    ins.run('顾言', 'WT-0421', '顽铁月度畅练卡', 268, '支付宝', '线上体验转化', '-2 days');
+    ins.run('散客体验', 'GUEST', '单日体验通行 ¥39', 39, '微信转账', '前台扫码', '-3 hours');
+  }
+
+  if (db.prepare('SELECT COUNT(*) AS c FROM checkins').get().c === 0) {
+    const ins = db.prepare(`
+      INSERT INTO checkins (member_no, member_name, method, created_at)
+      VALUES (?, ?, ?, datetime('now', '+8 hours', ?))
+    `);
+    ins.run('WT-0418', '陈默', '动态门禁码', '-2 hours');
+    ins.run('WT-0435', '林屿', '动态门禁码', '-4 hours');
+    ins.run('WT-0421', '顾言', '前台核销', '-1 days');
+    ins.run('WT-0418', '陈默', '动态门禁码', '-2 days');
+    ins.run('WT-0435', '林屿', '动态门禁码', '-3 days');
   }
 }
 
@@ -190,6 +273,8 @@ function sanitizeUser(row) {
     phone: row.phone,
     name: row.name,
     role: row.role,
+    status: row.status || 'active',
+    notes: row.notes || '',
     planName: row.plan_name,
     daysLeft: row.days_left,
     ptSessions: row.pt_sessions,

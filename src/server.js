@@ -2,7 +2,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
-const { db, sanitizeUser } = require('./db');
+const { db, DB_PATH, sanitizeUser } = require('./db');
 const {
   hashPassword,
   verifyPassword,
@@ -29,12 +29,11 @@ const MIME_TYPES = {
 };
 
 function sendJson(res, status, data) {
-  const payload = JSON.stringify(data);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   });
-  res.end(payload);
+  res.end(JSON.stringify(data));
 }
 
 function readJsonBody(req) {
@@ -65,14 +64,12 @@ function getAuthUser(req) {
   if (!match) return null;
   const payload = verifyToken(match[1]);
   if (!payload || !payload.uid) return null;
-  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.uid);
-  return row || null;
+  return db.prepare('SELECT * FROM users WHERE id = ?').get(payload.uid) || null;
 }
 
 function getEffectiveUser(req) {
   const authed = getAuthUser(req);
   if (authed) return authed;
-  // Fallback to default preview member so clients opening the preview link see rich live data immediately
   return db.prepare("SELECT * FROM users WHERE phone = '13800138000'").get();
 }
 
@@ -81,6 +78,22 @@ function crowdLabel(current, max) {
   if (ratio < 0.45) return '宽松';
   if (ratio < 0.75) return '适中';
   return '高峰';
+}
+
+function csvEscape(v) {
+  const s = String(v ?? '');
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function nextMemberNo() {
+  const count = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
+  for (let n = 440 + count; n < 9999; n++) {
+    const candidate = `WT-${String(n).padStart(4, '0')}`;
+    if (!db.prepare('SELECT id FROM users WHERE member_no = ?').get(candidate)) {
+      return candidate;
+    }
+  }
+  return `WT-${Date.now().toString().slice(-5)}`;
 }
 
 function serveStaticFile(res, filePath) {
@@ -100,10 +113,7 @@ function serveStaticFile(res, filePath) {
   const cacheControl = ext === '.jpg' || ext === '.png' || ext === '.svg'
     ? 'public, max-age=604800'
     : 'no-cache';
-  res.writeHead(200, {
-    'Content-Type': mime,
-    'Cache-Control': cacheControl,
-  });
+  res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': cacheControl });
   fs.createReadStream(safePath).pipe(res);
 }
 
@@ -111,17 +121,17 @@ async function handleApi(req, res, urlObj) {
   const method = req.method;
   const pathname = urlObj.pathname;
 
-  // 1. Health Check (for Sealos K8s liveness/readiness probes)
+  // 1. Health Check
   if (method === 'GET' && pathname === '/api/health') {
     const members = db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'member'").get().c;
     return sendJson(res, 200, { status: 'ok', service: 'wt-wantie-app', members });
   }
 
-  // 2. Public Overview (Store status + Equipment racks + Plans + Current Member)
+  // 2. Public Overview (H5 + Website)
   if (method === 'GET' && pathname === '/api/overview') {
     const store = db.prepare('SELECT * FROM store_status WHERE id = 1').get();
     const zones = db.prepare('SELECT * FROM equipment_zones ORDER BY sort_order ASC').all();
-    const plans = db.prepare('SELECT * FROM plans ORDER BY sort_order ASC').all();
+    const plans = db.prepare('SELECT * FROM plans WHERE enabled = 1 ORDER BY sort_order ASC, id ASC').all();
     const user = getEffectiveUser(req);
     const isDemoGuest = !getAuthUser(req);
 
@@ -151,6 +161,8 @@ async function handleApi(req, res, urlObj) {
       store: {
         name: store.name,
         address: store.address,
+        hours: store.hours,
+        notice: store.notice,
         currentPeople: store.current_people,
         maxCapacity: store.max_capacity,
         crowdLevel: crowdLabel(store.current_people, store.max_capacity),
@@ -173,6 +185,8 @@ async function handleApi(req, res, urlObj) {
         name: p.name,
         price: p.price,
         unit: p.unit,
+        daysGrant: p.days_grant,
+        ptGrant: p.pt_grant,
         description: p.description,
         featured: Boolean(p.featured),
       })),
@@ -181,14 +195,12 @@ async function handleApi(req, res, urlObj) {
     });
   }
 
-  // 3. Auth: Login (Member or Admin)
+  // 3. Auth Login
   if (method === 'POST' && pathname === '/api/auth/login') {
     const body = await readJsonBody(req);
     const phone = String(body.phone || '').trim();
     const password = String(body.password || '');
-    if (!phone || !password) {
-      return sendJson(res, 400, { error: '请输入账号/手机号与密码' });
-    }
+    if (!phone || !password) return sendJson(res, 400, { error: '请输入账号/手机号与密码' });
     const row = db.prepare('SELECT * FROM users WHERE phone = ? OR member_no = ?').get(phone, phone.toUpperCase());
     if (!row || !verifyPassword(password, row.password_hash)) {
       return sendJson(res, 401, { error: '账号或密码不正确' });
@@ -197,37 +209,29 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, { token, user: sanitizeUser(row) });
   }
 
-  // 4. Auth: Quick Member Register
+  // 4. Member Register
   if (method === 'POST' && pathname === '/api/auth/register') {
     const body = await readJsonBody(req);
     const phone = String(body.phone || '').trim();
     const name = String(body.name || '').trim();
     const password = String(body.password || '');
-    if (!/^1\d{10}$/.test(phone)) {
-      return sendJson(res, 400, { error: '请输入正确的 11 位手机号' });
-    }
-    if (name.length < 1 || name.length > 20) {
-      return sendJson(res, 400, { error: '请输入 1–20 字的称呼' });
-    }
-    if (password.length < 6) {
-      return sendJson(res, 400, { error: '密码至少需要 6 位' });
-    }
-    const exists = db.prepare('SELECT id FROM users WHERE phone = ?').get(phone);
-    if (exists) {
+    if (!/^1\d{10}$/.test(phone)) return sendJson(res, 400, { error: '请输入正确的 11 位手机号' });
+    if (name.length < 1 || name.length > 20) return sendJson(res, 400, { error: '请输入 1–20 字的称呼' });
+    if (password.length < 6) return sendJson(res, 400, { error: '密码至少需要 6 位' });
+    if (db.prepare('SELECT id FROM users WHERE phone = ?').get(phone)) {
       return sendJson(res, 409, { error: '该手机号已注册，请直接登录' });
     }
-    const nextNum = 440 + db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
-    const memberNo = `WT-${String(nextNum).padStart(4, '0')}`;
+    const memberNo = nextMemberNo();
     const info = db.prepare(`
-      INSERT INTO users (member_no, phone, name, password_hash, role, plan_name, days_left, pt_sessions, weekly_volume, streak_days, rank_percent, bench_kg, squat_kg, deadlift_kg)
-      VALUES (?, ?, ?, ?, 'member', '体验会员（待开卡）', 1, 0, 0, 1, 50, 60.0, 80.0, 100.0)
+      INSERT INTO users (member_no, phone, name, password_hash, role, status, plan_name, days_left, pt_sessions, weekly_volume, streak_days, rank_percent, bench_kg, squat_kg, deadlift_kg)
+      VALUES (?, ?, ?, ?, 'member', 'active', '体验会员（待开卡）', 1, 0, 0, 1, 50, 60.0, 80.0, 100.0)
     `).run(memberNo, phone, name, hashPassword(password));
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
     const token = signToken({ uid: user.id, role: user.role });
     return sendJson(res, 201, { token, user: sanitizeUser(user) });
   }
 
-  // 5. Dynamic 60s Entry Pass Code
+  // 5. Dynamic 60s QR Pass
   if (method === 'GET' && pathname === '/api/pass/qr') {
     const user = getEffectiveUser(req);
     if (!user) return sendJson(res, 401, { error: '未登录' });
@@ -237,17 +241,19 @@ async function handleApi(req, res, urlObj) {
       name: user.name,
       planName: user.plan_name,
       daysLeft: user.days_left,
+      status: user.status,
       code: pass.code,
       remainingSec: pass.remainingSec,
     });
   }
 
-  // 6. Book / Cancel / Waitlist Class (Atomic SQLite transaction prevents overselling)
+  // 6. Toggle Class Booking (Atomic Anti-Oversell)
   const bookMatch = pathname.match(/^\/api\/classes\/(\d+)\/toggle-book$/);
   if (method === 'POST' && bookMatch) {
     const classId = Number(bookMatch[1]);
     const user = getEffectiveUser(req);
     if (!user) return sendJson(res, 401, { error: '请先登录' });
+    if (user.status === 'paused') return sendJson(res, 400, { error: '当前处于停卡状态，请联系店长恢复后再约课' });
 
     try {
       db.exec('BEGIN IMMEDIATE');
@@ -261,7 +267,7 @@ async function handleApi(req, res, urlObj) {
       let action = '';
       if (existing) {
         db.prepare('DELETE FROM bookings WHERE id = ?').run(existing.id);
-        if (existing.status === 'booked') {
+        if (existing.status === 'booked' || existing.status === 'checked_in') {
           db.prepare('UPDATE classes SET booked_count = MAX(0, booked_count - 1) WHERE id = ?').run(classId);
         }
         action = existing.status === 'waitlist' ? 'unwaitlisted' : 'cancelled';
@@ -275,21 +281,19 @@ async function handleApi(req, res, urlObj) {
       }
       db.exec('COMMIT');
       return sendJson(res, 200, { ok: true, action });
-    } catch (err) {
+    } catch {
       try { db.exec('ROLLBACK'); } catch {}
       return sendJson(res, 500, { error: '预约操作失败，请重试' });
     }
   }
 
-  // 7. Update Member SBD PR
+  // 7. Member SBD PR Update
   if (method === 'POST' && pathname === '/api/pr') {
     const user = getEffectiveUser(req);
     if (!user) return sendJson(res, 401, { error: '请先登录' });
     const body = await readJsonBody(req);
-    const liftMap = { bench: 'bench_kg', squat: 'squat_kg', deadlift: 'deadlift_kg' };
-    const col = liftMap[body.lift];
-    if (!col) return sendJson(res, 400, { error: '无效的动作类型' });
-
+    const col = { bench: 'bench_kg', squat: 'squat_kg', deadlift: 'deadlift_kg' }[body.lift];
+    if (!col) return sendJson(res, 400, { error: '无效动作' });
     let nextVal;
     if (typeof body.value === 'number' && body.value > 0 && body.value <= 500) {
       nextVal = Math.round(body.value * 2) / 2;
@@ -298,11 +302,10 @@ async function handleApi(req, res, urlObj) {
       nextVal = Math.min(500, Math.max(20, Math.round((user[col] + delta) * 2) / 2));
     }
     db.prepare(`UPDATE users SET ${col} = ? WHERE id = ?`).run(nextVal, user.id);
-    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
-    return sendJson(res, 200, { ok: true, user: sanitizeUser(updated) });
+    return sendJson(res, 200, { ok: true, user: sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id)) });
   }
 
-  // 8. Submit Trial / Membership Interest Lead (from H5 or Official Website)
+  // 8. Submit Trial Lead
   if (method === 'POST' && pathname === '/api/leads') {
     const body = await readJsonBody(req);
     const name = String(body.name || '').trim();
@@ -310,54 +313,129 @@ async function handleApi(req, res, urlObj) {
     const planInterest = String(body.planInterest || '单日体验通行 ¥39').trim();
     const source = String(body.source || 'h5').trim();
     const note = String(body.note || '').trim().slice(0, 200);
-    if (!name || !phone) {
-      return sendJson(res, 400, { error: '请填写您的称呼和手机号' });
-    }
+    if (!name || !phone) return sendJson(res, 400, { error: '请填写您的称呼和手机号' });
     const info = db.prepare(`
-      INSERT INTO leads (name, phone, plan_interest, source, note)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO leads (name, phone, plan_interest, source, note) VALUES (?, ?, ?, ?, ?)
     `).run(name.slice(0, 30), phone.slice(0, 20), planInterest.slice(0, 60), source.slice(0, 20), note);
     return sendJson(res, 201, { ok: true, id: info.lastInsertRowid });
   }
 
-  // ==================== ADMIN ENDPOINTS ====================
+  // ==================== ADMIN MANAGEMENT SYSTEM APIs ====================
   if (pathname.startsWith('/api/admin/')) {
     const admin = getAuthUser(req);
     if (!admin || admin.role !== 'admin') {
       return sendJson(res, 403, { error: '需要店长权限登录' });
     }
 
+    // Full Admin Bootstrap Payload
     if (method === 'GET' && pathname === '/api/admin/dashboard') {
       const store = db.prepare('SELECT * FROM store_status WHERE id = 1').get();
       const zones = db.prepare('SELECT * FROM equipment_zones ORDER BY sort_order ASC').all();
       const members = db.prepare("SELECT * FROM users WHERE role = 'member' ORDER BY id DESC").all().map(sanitizeUser);
+      const coaches = db.prepare('SELECT * FROM coaches ORDER BY id ASC').all();
+      const plans = db.prepare('SELECT * FROM plans ORDER BY sort_order ASC, id ASC').all();
       const classes = db.prepare('SELECT * FROM classes ORDER BY day_offset ASC, time_range ASC').all();
-      const leads = db.prepare('SELECT * FROM leads ORDER BY id DESC LIMIT 50').all();
-      return sendJson(res, 200, { store, zones, members, classes, leads });
+      const leads = db.prepare('SELECT * FROM leads ORDER BY id DESC LIMIT 100').all();
+      const transactions = db.prepare('SELECT * FROM transactions ORDER BY id DESC LIMIT 100').all();
+      const checkins = db.prepare('SELECT * FROM checkins ORDER BY id DESC LIMIT 80').all();
+
+      // Attach booking rosters to each class
+      const rosterStmt = db.prepare(`
+        SELECT b.id AS bookingId, b.status, u.id AS userId, u.name, u.member_no AS memberNo, u.phone
+        FROM bookings b JOIN users u ON u.id = b.user_id
+        WHERE b.class_id = ?
+        ORDER BY b.id ASC
+      `);
+      const classesWithRoster = classes.map((c) => ({
+        ...c,
+        roster: rosterStmt.all(c.id),
+      }));
+
+      // Finance & KPI summaries
+      const monthRevenue = db.prepare(`
+        SELECT COALESCE(SUM(amount), 0) AS total FROM transactions
+        WHERE substr(created_at, 1, 7) = substr(datetime('now', '+8 hours'), 1, 7)
+      `).get().total;
+      const todayRevenue = db.prepare(`
+        SELECT COALESCE(SUM(amount), 0) AS total FROM transactions
+        WHERE substr(created_at, 1, 10) = substr(datetime('now', '+8 hours'), 1, 10)
+      `).get().total;
+      const totalRevenue = db.prepare('SELECT COALESCE(SUM(amount), 0) AS total FROM transactions').get().total;
+      const todayCheckins = db.prepare(`
+        SELECT COUNT(*) AS c FROM checkins
+        WHERE substr(created_at, 1, 10) = substr(datetime('now', '+8 hours'), 1, 10)
+      `).get().c;
+
+      // 7-day check-in trend
+      const trend = [];
+      for (let i = 6; i >= 0; i--) {
+        const dayRow = db.prepare(`
+          SELECT substr(datetime('now', '+8 hours', ?), 6, 5) AS label,
+                 COUNT(*) AS cnt
+          FROM checkins
+          WHERE substr(created_at, 1, 10) = substr(datetime('now', '+8 hours', ?), 1, 10)
+        `).get(`-${i} days`, `-${i} days`);
+        trend.push({ label: dayRow.label, count: dayRow.cnt });
+      }
+
+      const expiringCount = members.filter((m) => m.status === 'active' && m.daysLeft > 0 && m.daysLeft <= 15).length;
+
+      return sendJson(res, 200, {
+        admin: sanitizeUser(admin),
+        store,
+        zones,
+        members,
+        coaches,
+        plans,
+        classes: classesWithRoster,
+        leads,
+        transactions,
+        checkins,
+        stats: {
+          monthRevenue,
+          todayRevenue,
+          totalRevenue,
+          todayCheckins,
+          expiringCount,
+          activeMembers: members.filter((m) => m.status === 'active' && m.daysLeft > 0).length,
+          newLeads: leads.filter((l) => l.status === 'new').length,
+          trend,
+        },
+      });
     }
 
+    // Store settings & live crowd update
     if (method === 'POST' && pathname === '/api/admin/store') {
       const body = await readJsonBody(req);
-      const currentPeople = Math.max(0, Math.min(200, Number(body.currentPeople ?? 18)));
-      const maxCapacity = Math.max(10, Math.min(300, Number(body.maxCapacity ?? 60)));
-      const name = String(body.name || 'WT·顽铁 静安旗舰').trim().slice(0, 40);
+      const cur = db.prepare('SELECT * FROM store_status WHERE id = 1').get();
+      const name = String(body.name ?? cur.name).trim().slice(0, 40) || cur.name;
+      const address = String(body.address ?? cur.address).trim().slice(0, 100);
+      const hours = String(body.hours ?? cur.hours).trim().slice(0, 40);
+      const notice = String(body.notice ?? cur.notice).trim().slice(0, 100);
+      const currentPeople = Math.max(0, Math.min(300, Number(body.currentPeople ?? cur.current_people)));
+      const maxCapacity = Math.max(10, Math.min(500, Number(body.maxCapacity ?? cur.max_capacity)));
       db.prepare(`
-        UPDATE store_status SET name = ?, current_people = ?, max_capacity = ?, updated_at = datetime('now', '+8 hours') WHERE id = 1
-      `).run(name, currentPeople, maxCapacity);
+        UPDATE store_status
+        SET name = ?, address = ?, hours = ?, notice = ?, current_people = ?, max_capacity = ?, updated_at = datetime('now', '+8 hours')
+        WHERE id = 1
+      `).run(name, address, hours, notice, currentPeople, maxCapacity);
       return sendJson(res, 200, { ok: true });
     }
 
+    // Equipment rack free-count update
     if (method === 'POST' && pathname === '/api/admin/zones') {
       const body = await readJsonBody(req);
-      const key = String(body.key || '');
-      const freeCount = Math.max(0, Number(body.freeCount ?? 0));
-      const zone = db.prepare('SELECT * FROM equipment_zones WHERE muscle_key = ?').get(key);
+      const zone = db.prepare('SELECT * FROM equipment_zones WHERE muscle_key = ?').get(String(body.key || ''));
       if (!zone) return sendJson(res, 404, { error: '器械区不存在' });
-      const clamped = Math.min(zone.total_count, freeCount);
-      db.prepare('UPDATE equipment_zones SET free_count = ? WHERE muscle_key = ?').run(clamped, key);
-      return sendJson(res, 200, { ok: true, freeCount: clamped });
+      const total = body.totalCount !== undefined ? Math.max(1, Math.min(50, Number(body.totalCount))) : zone.total_count;
+      const free = Math.max(0, Math.min(total, Number(body.freeCount ?? zone.free_count)));
+      const rackName = body.rackName ? String(body.rackName).trim().slice(0, 40) : zone.rack_name;
+      db.prepare('UPDATE equipment_zones SET free_count = ?, total_count = ?, rack_name = ? WHERE muscle_key = ?')
+        .run(free, total, rackName, zone.muscle_key);
+      return sendJson(res, 200, { ok: true, freeCount: free, totalCount: total });
     }
 
+    // Create Member (+ optional initial revenue record)
     if (method === 'POST' && pathname === '/api/admin/members') {
       const body = await readJsonBody(req);
       const name = String(body.name || '').trim();
@@ -365,37 +443,123 @@ async function handleApi(req, res, urlObj) {
       const planName = String(body.planName || '顽铁月度畅练卡').trim();
       const daysLeft = Math.max(0, Number(body.daysLeft ?? 30));
       const ptSessions = Math.max(0, Number(body.ptSessions ?? 0));
+      const notes = String(body.notes || '').trim().slice(0, 200);
       const password = String(body.password || '123456');
+      const paidAmount = Math.max(0, Number(body.paidAmount || 0));
+      const payMethod = String(body.payMethod || '微信转账').trim();
+
       if (!name || !phone) return sendJson(res, 400, { error: '请填写会员姓名和手机号' });
-      const exists = db.prepare('SELECT id FROM users WHERE phone = ?').get(phone);
-      if (exists) return sendJson(res, 409, { error: '该手机号已存在' });
-      const nextNum = 440 + db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
-      const memberNo = `WT-${String(nextNum).padStart(4, '0')}`;
-      db.prepare(`
-        INSERT INTO users (member_no, phone, name, password_hash, role, plan_name, days_left, pt_sessions, weekly_volume, streak_days, rank_percent, bench_kg, squat_kg, deadlift_kg)
-        VALUES (?, ?, ?, ?, 'member', ?, ?, ?, 0, 1, 50, 60, 80, 100)
-      `).run(memberNo, phone, name, hashPassword(password), planName, daysLeft, ptSessions);
-      return sendJson(res, 201, { ok: true, memberNo });
+      if (db.prepare('SELECT id FROM users WHERE phone = ?').get(phone)) {
+        return sendJson(res, 409, { error: '该手机号已存在' });
+      }
+      const memberNo = nextMemberNo();
+      const info = db.prepare(`
+        INSERT INTO users (member_no, phone, name, password_hash, role, status, notes, plan_name, days_left, pt_sessions, weekly_volume, streak_days, rank_percent, bench_kg, squat_kg, deadlift_kg)
+        VALUES (?, ?, ?, ?, 'member', 'active', ?, ?, ?, ?, 0, 1, 50, 60, 80, 100)
+      `).run(memberNo, phone, name, hashPassword(password), notes, planName, daysLeft, ptSessions);
+
+      if (paidAmount > 0) {
+        db.prepare(`
+          INSERT INTO transactions (user_id, member_name, member_no, item_name, amount, pay_method, operator, note)
+          VALUES (?, ?, ?, ?, ?, ?, ?, '新会员开卡')
+        `).run(info.lastInsertRowid, name, memberNo, planName, paidAmount, payMethod, admin.name);
+      }
+      return sendJson(res, 201, { ok: true, id: info.lastInsertRowid, memberNo });
     }
 
-    const memberPatch = pathname.match(/^\/api\/admin\/members\/(\d+)\/topup$/);
-    if (method === 'POST' && memberPatch) {
-      const id = Number(memberPatch[1]);
+    // Update Member Profile / Status (Pause/Resume/Notes/Password reset)
+    const memberEdit = pathname.match(/^\/api\/admin\/members\/(\d+)$/);
+    if (method === 'POST' && memberEdit) {
+      const id = Number(memberEdit[1]);
+      const member = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'member'").get(id);
+      if (!member) return sendJson(res, 404, { error: '会员不存在' });
+      const body = await readJsonBody(req);
+      const name = String(body.name ?? member.name).trim() || member.name;
+      const planName = String(body.planName ?? member.plan_name).trim() || member.plan_name;
+      const status = ['active', 'paused'].includes(body.status) ? body.status : member.status;
+      const notes = String(body.notes ?? member.notes).trim().slice(0, 200);
+      const daysLeft = body.daysLeft !== undefined ? Math.max(0, Number(body.daysLeft)) : member.days_left;
+      const ptSessions = body.ptSessions !== undefined ? Math.max(0, Number(body.ptSessions)) : member.pt_sessions;
+
+      db.prepare('UPDATE users SET name = ?, plan_name = ?, status = ?, notes = ?, days_left = ?, pt_sessions = ? WHERE id = ?')
+        .run(name, planName, status, notes, daysLeft, ptSessions, id);
+
+      if (body.resetPassword && String(body.resetPassword).length >= 6) {
+        db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(body.resetPassword)), id);
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Delete Member
+    if (method === 'DELETE' && memberEdit) {
+      const id = Number(memberEdit[1]);
+      db.prepare("DELETE FROM users WHERE id = ? AND role = 'member'").run(id);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Member Renew / Top-up (+ automatic transaction logging!)
+    const memberTopup = pathname.match(/^\/api\/admin\/members\/(\d+)\/topup$/);
+    if (method === 'POST' && memberTopup) {
+      const id = Number(memberTopup[1]);
+      const member = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'member'").get(id);
+      if (!member) return sendJson(res, 404, { error: '会员不存在' });
       const body = await readJsonBody(req);
       const addDays = Number(body.addDays || 0);
       const addPt = Number(body.addPt || 0);
-      db.prepare('UPDATE users SET days_left = MAX(0, days_left + ?), pt_sessions = MAX(0, pt_sessions + ?) WHERE id = ? AND role = ?')
-        .run(addDays, addPt, id, 'member');
+      const amount = Math.max(0, Number(body.amount || 0));
+      const itemName = String(body.itemName || (addPt > 0 ? `私教充值 +${addPt} 节` : `会籍续期 +${addDays} 天`)).trim();
+      const payMethod = String(body.payMethod || '微信转账').trim();
+      const note = String(body.note || '').trim().slice(0, 120);
+
+      db.prepare("UPDATE users SET days_left = MAX(0, days_left + ?), pt_sessions = MAX(0, pt_sessions + ?), plan_name = COALESCE(NULLIF(?, ''), plan_name), status = ? WHERE id = ?")
+        .run(addDays, addPt, String(body.planName || '').trim(), 'active', id);
+
+      if (amount > 0) {
+        db.prepare(`
+          INSERT INTO transactions (user_id, member_name, member_no, item_name, amount, pay_method, operator, note)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(member.id, member.name, member.member_no, itemName, amount, payMethod, admin.name, note);
+      }
       return sendJson(res, 200, { ok: true });
     }
 
-    const classCheckin = pathname.match(/^\/api\/admin\/classes\/(\d+)\/checkin$/);
-    if (method === 'POST' && classCheckin) {
-      const id = Number(classCheckin[1]);
-      db.prepare('UPDATE classes SET checked_in_count = MIN(booked_count, checked_in_count + 1) WHERE id = ?').run(id);
+    // Manual Member Check-in from Member Row
+    const memberCheckin = pathname.match(/^\/api\/admin\/members\/(\d+)\/checkin$/);
+    if (method === 'POST' && memberCheckin) {
+      const id = Number(memberCheckin[1]);
+      const member = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'member'").get(id);
+      if (!member) return sendJson(res, 404, { error: '会员不存在' });
+      db.prepare("INSERT INTO checkins (user_id, member_no, member_name, method) VALUES (?, ?, ?, '前台手动入馆')")
+        .run(member.id, member.member_no, member.name);
+      db.prepare('UPDATE store_status SET current_people = MIN(max_capacity, current_people + 1) WHERE id = 1').run();
       return sendJson(res, 200, { ok: true });
     }
 
+    // Verify Dynamic Pass QR Code
+    if (method === 'POST' && pathname === '/api/admin/verify-pass') {
+      const body = await readJsonBody(req);
+      const memberNo = String(body.memberNo || '').trim().toUpperCase();
+      const code = String(body.code || '').trim().toUpperCase();
+      const member = db.prepare("SELECT * FROM users WHERE member_no = ? AND role = 'member'").get(memberNo);
+      if (!member) return sendJson(res, 404, { valid: false, message: '未找到该会员编号' });
+      if (member.status === 'paused') return sendJson(res, 200, { valid: false, message: `${member.name} 当前处于停卡状态，请先恢复会籍` });
+      if (member.days_left <= 0) return sendJson(res, 200, { valid: false, message: `${member.name} 会籍已到期（0天），请提醒续卡` });
+
+      const valid = verifyDynamicPass(member.member_no, code);
+      if (valid) {
+        db.prepare('UPDATE store_status SET current_people = MIN(max_capacity, current_people + 1) WHERE id = 1').run();
+        db.prepare("INSERT INTO checkins (user_id, member_no, member_name, method) VALUES (?, ?, ?, '动态门禁码')")
+          .run(member.id, member.member_no, member.name);
+      }
+      return sendJson(res, 200, {
+        valid,
+        memberName: member.name,
+        daysLeft: member.days_left,
+        message: valid ? `核销通过：${member.name}（剩余 ${member.days_left} 天）已入馆放行` : '动态码已过期或无效，请让会员刷新二维码',
+      });
+    }
+
+    // Classes: Create / Delete / Check-in / Booking status
     if (method === 'POST' && pathname === '/api/admin/classes') {
       const body = await readJsonBody(req);
       const title = String(body.title || '').trim();
@@ -403,9 +567,9 @@ async function handleApi(req, res, urlObj) {
       const coach = String(body.coach || '陈野 · 力量主教练').trim();
       const room = String(body.room || '自由铁区 A').trim();
       const category = ['group', 'pt', 'rehab'].includes(body.category) ? body.category : 'group';
-      const dayOffset = Number(body.dayOffset) === 1 ? 1 : 0;
-      const dayLabel = dayOffset === 1 ? '明天' : '今天';
-      const capacity = Math.max(1, Math.min(30, Number(body.capacity || 8)));
+      const dayOffset = [0, 1, 2].includes(Number(body.dayOffset)) ? Number(body.dayOffset) : 0;
+      const dayLabel = ['今天', '明天', '后天'][dayOffset];
+      const capacity = Math.max(1, Math.min(40, Number(body.capacity || 8)));
       if (!title) return sendJson(res, 400, { error: '请填写课程名称' });
       db.prepare(`
         INSERT INTO classes (day_offset, day_label, time_range, title, category, coach, room, capacity)
@@ -414,24 +578,82 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 201, { ok: true });
     }
 
-    if (method === 'POST' && pathname === '/api/admin/verify-pass') {
-      const body = await readJsonBody(req);
-      const memberNo = String(body.memberNo || '').trim().toUpperCase();
-      const code = String(body.code || '').trim().toUpperCase();
-      const member = db.prepare("SELECT * FROM users WHERE member_no = ? AND role = 'member'").get(memberNo);
-      if (!member) return sendJson(res, 404, { valid: false, message: '未找到该会员编号' });
-      const valid = verifyDynamicPass(member.member_no, code);
-      if (valid) {
-        db.prepare('UPDATE store_status SET current_people = MIN(max_capacity, current_people + 1) WHERE id = 1').run();
-      }
-      return sendJson(res, 200, {
-        valid,
-        memberName: member.name,
-        daysLeft: member.days_left,
-        message: valid ? `核销通过：${member.name}（剩余 ${member.days_left} 天）已放行` : '动态码已过期或无效，请让会员刷新二维码',
-      });
+    const classDelete = pathname.match(/^\/api\/admin\/classes\/(\d+)$/);
+    if (method === 'DELETE' && classDelete) {
+      db.prepare('DELETE FROM classes WHERE id = ?').run(Number(classDelete[1]));
+      return sendJson(res, 200, { ok: true });
     }
 
+    const classCheckin = pathname.match(/^\/api\/admin\/classes\/(\d+)\/checkin$/);
+    if (method === 'POST' && classCheckin) {
+      db.prepare('UPDATE classes SET checked_in_count = MIN(booked_count, checked_in_count + 1) WHERE id = ?').run(Number(classCheckin[1]));
+      return sendJson(res, 200, { ok: true });
+    }
+
+    const bookingCheckin = pathname.match(/^\/api\/admin\/bookings\/(\d+)\/checkin$/);
+    if (method === 'POST' && bookingCheckin) {
+      const bid = Number(bookingCheckin[1]);
+      const bk = db.prepare('SELECT * FROM bookings WHERE id = ?').get(bid);
+      if (!bk) return sendJson(res, 404, { error: '预约记录不存在' });
+      if (bk.status !== 'checked_in') {
+        db.prepare("UPDATE bookings SET status = 'checked_in' WHERE id = ?").run(bid);
+        db.prepare('UPDATE classes SET checked_in_count = MIN(capacity, checked_in_count + 1) WHERE id = ?').run(bk.class_id);
+      }
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Plans Management (Create / Edit / Toggle / Delete)
+    if (method === 'POST' && pathname === '/api/admin/plans') {
+      const body = await readJsonBody(req);
+      const name = String(body.name || '').trim();
+      const tag = String(body.tag || 'PASS').trim().toUpperCase().slice(0, 24);
+      const price = Math.max(0, Number(body.price || 0));
+      const unit = String(body.unit || '/ 月').trim().slice(0, 16);
+      const daysGrant = Math.max(0, Number(body.daysGrant || 0));
+      const ptGrant = Math.max(0, Number(body.ptGrant || 0));
+      const description = String(body.description || '').trim().slice(0, 200);
+      const featured = body.featured ? 1 : 0;
+      const enabled = body.enabled === false ? 0 : 1;
+      if (!name) return sendJson(res, 400, { error: '请填写卡项名称' });
+
+      if (body.id) {
+        db.prepare(`
+          UPDATE plans SET tag = ?, name = ?, price = ?, unit = ?, days_grant = ?, pt_grant = ?, description = ?, featured = ?, enabled = ?
+          WHERE id = ?
+        `).run(tag, name, price, unit, daysGrant, ptGrant, description, featured, enabled, Number(body.id));
+        return sendJson(res, 200, { ok: true });
+      }
+      const code = `plan_${Date.now().toString(36)}`;
+      db.prepare(`
+        INSERT INTO plans (code, tag, name, price, unit, days_grant, pt_grant, description, featured, enabled, sort_order)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 99)
+      `).run(code, tag, name, price, unit, daysGrant, ptGrant, description, featured, enabled);
+      return sendJson(res, 201, { ok: true });
+    }
+
+    const planDel = pathname.match(/^\/api\/admin\/plans\/(\d+)$/);
+    if (method === 'DELETE' && planDel) {
+      db.prepare('DELETE FROM plans WHERE id = ?').run(Number(planDel[1]));
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Manual Revenue Entry (Drinks/Day Pass/PT/Merch)
+    if (method === 'POST' && pathname === '/api/admin/transactions') {
+      const body = await readJsonBody(req);
+      const memberName = String(body.memberName || '散客').trim();
+      const itemName = String(body.itemName || '').trim();
+      const amount = Number(body.amount || 0);
+      const payMethod = String(body.payMethod || '微信转账').trim();
+      const note = String(body.note || '').trim().slice(0, 120);
+      if (!itemName || amount <= 0) return sendJson(res, 400, { error: '请填写收费项目和正确金额' });
+      db.prepare(`
+        INSERT INTO transactions (member_name, member_no, item_name, amount, pay_method, operator, note)
+        VALUES (?, 'MANUAL', ?, ?, ?, ?, ?)
+      `).run(memberName, itemName, amount, payMethod, admin.name, note);
+      return sendJson(res, 201, { ok: true });
+    }
+
+    // Leads Status & 1-Click Convert to Member
     const leadStatus = pathname.match(/^\/api\/admin\/leads\/(\d+)\/status$/);
     if (method === 'POST' && leadStatus) {
       const id = Number(leadStatus[1]);
@@ -439,6 +661,111 @@ async function handleApi(req, res, urlObj) {
       const status = ['new', 'contacted', 'converted'].includes(body.status) ? body.status : 'contacted';
       db.prepare('UPDATE leads SET status = ? WHERE id = ?').run(status, id);
       return sendJson(res, 200, { ok: true });
+    }
+
+    const leadConvert = pathname.match(/^\/api\/admin\/leads\/(\d+)\/convert$/);
+    if (method === 'POST' && leadConvert) {
+      const id = Number(leadConvert[1]);
+      const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(id);
+      if (!lead) return sendJson(res, 404, { error: '线索不存在' });
+      let member = db.prepare('SELECT * FROM users WHERE phone = ?').get(lead.phone);
+      if (!member) {
+        const memberNo = nextMemberNo();
+        const info = db.prepare(`
+          INSERT INTO users (member_no, phone, name, password_hash, role, status, notes, plan_name, days_left, pt_sessions, weekly_volume, streak_days, rank_percent, bench_kg, squat_kg, deadlift_kg)
+          VALUES (?, ?, ?, ?, 'member', 'active', ?, '单日体验通行', 1, 0, 0, 1, 50, 60, 80, 100)
+        `).run(memberNo, lead.phone, lead.name, hashPassword('123456'), `由线索转化：${lead.plan_interest}`);
+        member = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
+      }
+      db.prepare("UPDATE leads SET status = 'converted' WHERE id = ?").run(id);
+      return sendJson(res, 200, { ok: true, memberNo: member.member_no });
+    }
+
+    // Coaches CRUD
+    if (method === 'POST' && pathname === '/api/admin/coaches') {
+      const body = await readJsonBody(req);
+      const name = String(body.name || '').trim();
+      const title = String(body.title || '认证教练').trim();
+      const specialty = String(body.specialty || '').trim();
+      const phone = String(body.phone || '').trim();
+      if (!name) return sendJson(res, 400, { error: '请填写教练姓名' });
+      db.prepare('INSERT INTO coaches (name, title, specialty, phone) VALUES (?, ?, ?, ?)').run(name, title, specialty, phone);
+      return sendJson(res, 201, { ok: true });
+    }
+
+    const coachDel = pathname.match(/^\/api\/admin\/coaches\/(\d+)$/);
+    if (method === 'DELETE' && coachDel) {
+      db.prepare('DELETE FROM coaches WHERE id = ?').run(Number(coachDel[1]));
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Change Admin Password
+    if (method === 'POST' && pathname === '/api/admin/password') {
+      const body = await readJsonBody(req);
+      const oldPassword = String(body.oldPassword || '');
+      const newPassword = String(body.newPassword || '');
+      if (!verifyPassword(oldPassword, admin.password_hash)) {
+        return sendJson(res, 400, { error: '当前原密码不正确' });
+      }
+      if (newPassword.length < 6) {
+        return sendJson(res, 400, { error: '新密码至少 6 位' });
+      }
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), admin.id);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Export CSV (Members or Transactions)
+    if (method === 'GET' && pathname === '/api/admin/export/members.csv') {
+      const rows = db.prepare("SELECT * FROM users WHERE role = 'member' ORDER BY id ASC").all();
+      const header = ['会员编号', '姓名', '手机号', '状态', '会籍名称', '剩余天数', '私教课时', '卧推KG', '深蹲KG', '硬拉KG', '备注', '建档时间'];
+      const lines = [header.join(',')];
+      for (const r of rows) {
+        lines.push([
+          r.member_no, r.name, r.phone, r.status === 'paused' ? '已停卡' : '正常',
+          r.plan_name, r.days_left, r.pt_sessions, r.bench_kg, r.squat_kg, r.deadlift_kg, r.notes, r.created_at,
+        ].map(csvEscape).join(','));
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="wt-wantie-members.csv"',
+      });
+      return res.end('\uFEFF' + lines.join('\r\n'));
+    }
+
+    if (method === 'GET' && pathname === '/api/admin/export/transactions.csv') {
+      const rows = db.prepare('SELECT * FROM transactions ORDER BY id DESC').all();
+      const header = ['流水号', '时间', '会员姓名', '会员编号', '收费项目', '实收金额(元)', '支付方式', '经办人', '备注'];
+      const lines = [header.join(',')];
+      for (const r of rows) {
+        lines.push([r.id, r.created_at, r.member_name, r.member_no, r.item_name, r.amount, r.pay_method, r.operator, r.note].map(csvEscape).join(','));
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="wt-wantie-finance.csv"',
+      });
+      return res.end('\uFEFF' + lines.join('\r\n'));
+    }
+
+    // Download SQLite Database Backup
+    if (method === 'GET' && pathname === '/api/admin/backup.json') {
+      const snapshot = {
+        exportedAt: new Date().toISOString(),
+        store: db.prepare('SELECT * FROM store_status').all(),
+        zones: db.prepare('SELECT * FROM equipment_zones').all(),
+        coaches: db.prepare('SELECT * FROM coaches').all(),
+        plans: db.prepare('SELECT * FROM plans').all(),
+        members: db.prepare("SELECT * FROM users WHERE role = 'member'").all().map(sanitizeUser),
+        classes: db.prepare('SELECT * FROM classes').all(),
+        bookings: db.prepare('SELECT * FROM bookings').all(),
+        leads: db.prepare('SELECT * FROM leads').all(),
+        transactions: db.prepare('SELECT * FROM transactions').all(),
+        checkins: db.prepare('SELECT * FROM checkins').all(),
+      };
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="wt-wantie-backup.json"',
+      });
+      return res.end(JSON.stringify(snapshot, null, 2));
     }
 
     return sendJson(res, 404, { error: 'Admin endpoint not found' });
@@ -455,8 +782,6 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith('/api/')) {
       return await handleApi(req, res, urlObj);
     }
-
-    // Friendly page routes
     if (pathname === '/' || pathname === '/app') {
       return serveStaticFile(res, path.join(PUBLIC_DIR, 'index.html'));
     }
@@ -467,7 +792,6 @@ const server = http.createServer(async (req, res) => {
       return serveStaticFile(res, path.join(PUBLIC_DIR, 'admin.html'));
     }
 
-    // Static assets inside /public
     const target = path.join(PUBLIC_DIR, pathname.replace(/^\/+/, ''));
     return serveStaticFile(res, target);
   } catch (err) {
@@ -482,5 +806,6 @@ server.listen(PORT, HOST, () => {
   console.log(`WT·顽铁 服务已启动：http://${HOST}:${PORT}`);
   console.log(`  - 手机 H5 会员端：http://localhost:${PORT}/`);
   console.log(`  - 品牌官网：      http://localhost:${PORT}/site`);
-  console.log(`  - 店长管理后台：  http://localhost:${PORT}/admin`);
+  console.log(`  - 店长运营后台：  http://localhost:${PORT}/admin`);
+  console.log(`  - 数据库路径：    ${DB_PATH}`);
 });
