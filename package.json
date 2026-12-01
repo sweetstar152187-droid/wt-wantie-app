@@ -1,0 +1,13 @@
+{
+  "name": "wt-wantie-app",
+  "version": "1.0.0",
+  "description": "WT·顽铁 24H 极简力量空间 — 手机会员端 H5 + 品牌官网 + 店长运营后台（Sealos 一键部署版）",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node --no-warnings src/server.js",
+    "dev": "node --watch --no-warnings src/server.js"
+  }
+}

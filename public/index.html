@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#070709" />
+  <title>WT·顽铁 · 24H 力量空间</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="h5-shell">
+    <main id="appMain" class="h5-main" aria-live="polite">
+      <div class="pad muted text-sm" style="text-align:center; padding-top:80px;">正在连接 WT·顽铁 铁馆空间…</div>
+    </main>
+
+    <!-- Floating Apple Porcelain Bottom Tab Bar -->
+    <div class="bottom-nav-wrap">
+      <nav role="tablist" aria-label="WT·顽铁 底部导航" class="bottom-nav">
+        <button type="button" role="tab" class="nav-tab" data-tab="home" aria-selected="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><path d="M3 10.5L12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/></svg>
+          <span>铁馆</span>
+        </button>
+        <button type="button" role="tab" class="nav-tab" data-tab="book" aria-selected="false">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><rect x="3.5" y="4.5" width="17" height="16" rx="3"/><line x1="8" y1="2.5" x2="8" y2="6.5"/><line x1="16" y1="2.5" x2="16" y2="6.5"/><line x1="3.5" y1="10" x2="20.5" y2="10"/></svg>
+          <span>约课</span>
+        </button>
+        <button type="button" role="tab" class="nav-tab" data-tab="pass" aria-selected="false">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><rect x="2.5" y="5.5" width="19" height="13" rx="3"/><line x1="2.5" y1="10" x2="21.5" y2="10"/></svg>
+          <span>会籍</span>
+        </button>
+        <button type="button" role="tab" class="nav-tab" data-tab="me" aria-selected="false">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c0-3.6 3.1-6.5 7-6.5s7 2.9 7 6.5"/></svg>
+          <span>顽铁</span>
+        </button>
+      </nav>
+    </div>
+  </div>
+
+  <!-- Native Dark Glass Modal -->
+  <dialog id="wtModal" closedby="any" aria-labelledby="modalTitle">
+    <div class="modal-card">
+      <img src="/assets/wt-hero-barbell.jpg" alt="" class="modal-card-bg" />
+      <div class="modal-card-scrim"></div>
+      <div class="modal-content stack">
+        <div class="row">
+          <span id="modalSub" class="text-xs mono white-subtle" style="letter-spacing:0.18em;">WT·顽铁 // 24H</span>
+          <form method="dialog">
+            <button type="submit" value="close" aria-label="关闭弹窗" class="glass-dark" style="width:32px;height:32px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-size:12px;">✕</button>
+          </form>
+        </div>
+        <h1 id="modalTitle" class="text-lg bold" style="margin:0;"></h1>
+        <div id="modalBody"></div>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
