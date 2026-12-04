@@ -22,6 +22,7 @@ db.exec(`
     notice TEXT NOT NULL DEFAULT '0 现场推销 · 扫码 3 秒入馆',
     current_people INTEGER NOT NULL DEFAULT 18,
     max_capacity INTEGER NOT NULL DEFAULT 60,
+    last_tick_date TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
   );
 
@@ -137,6 +138,42 @@ db.exec(`
     method TEXT NOT NULL DEFAULT '动态门禁码',
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
   );
+
+  CREATE TABLE IF NOT EXISTS pt_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    member_no TEXT NOT NULL,
+    member_name TEXT NOT NULL,
+    coach_name TEXT NOT NULL,
+    sessions_delta INTEGER NOT NULL DEFAULT -1,
+    remaining_after INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    operator TEXT NOT NULL DEFAULT 'WT 店长',
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+  );
+
+  CREATE TABLE IF NOT EXISTS body_metrics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    weight_kg REAL NOT NULL,
+    body_fat_pct REAL NOT NULL,
+    muscle_kg REAL NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    measured_at TEXT NOT NULL DEFAULT (substr(datetime('now', '+8 hours'), 1, 10)),
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+  );
+
+  CREATE TABLE IF NOT EXISTS workout_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    muscle_key TEXT NOT NULL DEFAULT 'chest',
+    exercise TEXT NOT NULL,
+    weight_kg REAL NOT NULL,
+    reps INTEGER NOT NULL,
+    sets INTEGER NOT NULL,
+    volume_kg INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
+  );
 `);
 
 // Safe non-destructive schema migrations for existing SQLite files
@@ -149,18 +186,68 @@ function ensureColumn(table, column, definition) {
 
 ensureColumn('store_status', 'hours', "TEXT NOT NULL DEFAULT '24H 全天候开放'");
 ensureColumn('store_status', 'notice', "TEXT NOT NULL DEFAULT '0 现场推销 · 扫码 3 秒入馆'");
+ensureColumn('store_status', 'last_tick_date', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('users', 'status', "TEXT NOT NULL DEFAULT 'active'");
 ensureColumn('users', 'notes', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('plans', 'days_grant', 'INTEGER NOT NULL DEFAULT 30');
 ensureColumn('plans', 'pt_grant', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('plans', 'enabled', 'INTEGER NOT NULL DEFAULT 1');
 
+function getBeijingDateStr(now = new Date()) {
+  const utcMs = now.getTime() + 8 * 3600 * 1000;
+  return new Date(utcMs).toISOString().slice(0, 10);
+}
+
+/**
+ * Automatic daily membership countdown:
+ * Decrements days_left by elapsed Beijing calendar days ONLY for active members
+ * (paused members stay frozen and do not lose days).
+ */
+function runDailyMembershipTick(now = new Date()) {
+  const today = getBeijingDateStr(now);
+  const store = db.prepare('SELECT last_tick_date FROM store_status WHERE id = 1').get();
+  if (!store) return { ticked: false, today, elapsedDays: 0 };
+
+  if (!store.last_tick_date) {
+    db.prepare('UPDATE store_status SET last_tick_date = ? WHERE id = 1').run(today);
+    return { ticked: false, today, elapsedDays: 0 };
+  }
+
+  if (store.last_tick_date >= today) {
+    return { ticked: false, today, elapsedDays: 0 };
+  }
+
+  const prevMs = Date.parse(`${store.last_tick_date}T00:00:00Z`);
+  const curMs = Date.parse(`${today}T00:00:00Z`);
+  const elapsedDays = Math.max(0, Math.min(365, Math.floor((curMs - prevMs) / 86400000)));
+  if (elapsedDays > 0) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(`
+        UPDATE users
+        SET days_left = MAX(0, days_left - ?)
+        WHERE role = 'member' AND status = 'active' AND days_left > 0
+      `).run(elapsedDays);
+      db.prepare('UPDATE store_status SET last_tick_date = ? WHERE id = 1').run(today);
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw err;
+    }
+  }
+  return { ticked: elapsedDays > 0, today, elapsedDays };
+}
+
 function seedIfEmpty() {
+  const todayStr = getBeijingDateStr();
+
   if (db.prepare('SELECT COUNT(*) AS c FROM store_status').get().c === 0) {
     db.prepare(`
-      INSERT INTO store_status (id, name, address, hours, notice, current_people, max_capacity)
-      VALUES (1, 'WT·顽铁 静安旗舰', '静安核心商圈 24H 极简铁馆', '24H 全天候开放', '0 现场推销 · 扫码 3 秒入馆', 18, 60)
-    `).run();
+      INSERT INTO store_status (id, name, address, hours, notice, current_people, max_capacity, last_tick_date)
+      VALUES (1, 'WT·顽铁 静安旗舰', '静安核心商圈 24H 极简铁馆', '24H 全天候开放', '0 现场推销 · 扫码 3 秒入馆', 18, 60, ?)
+    `).run(todayStr);
+  } else {
+    db.prepare("UPDATE store_status SET last_tick_date = ? WHERE id = 1 AND (last_tick_date IS NULL OR last_tick_date = '')").run(todayStr);
   }
 
   if (db.prepare('SELECT COUNT(*) AS c FROM equipment_zones').get().c === 0) {
@@ -225,7 +312,6 @@ function seedIfEmpty() {
     ins.run('annual', 'ANNUAL OBSIDIAN', '黑曜限量年卡', 2480, '/ 年', 365, 0, '折合 ¥206/月 · 赠 4 次深度体测 + 45 天弹性请假停卡 + 专属徽章。', 0, 3);
     ins.run('pt12', '1v1 COACHING', '三大项力量私教 12 节', 3600, '/ 12节', 0, 12, '主教练 1v1 周期化力量精雕，含每次动作复盘与体态评估。', 0, 4);
   } else {
-    // Backfill sensible grants for existing plans if migrated
     db.prepare("UPDATE plans SET days_grant = 1, pt_grant = 0 WHERE code = 'single' AND days_grant = 30").run();
     db.prepare("UPDATE plans SET days_grant = 365, pt_grant = 0 WHERE code = 'annual' AND days_grant = 30").run();
     db.prepare("UPDATE plans SET days_grant = 0, pt_grant = 12 WHERE code = 'pt12' AND pt_grant = 0").run();
@@ -260,6 +346,37 @@ function seedIfEmpty() {
     ins.run('WT-0418', '陈默', '动态门禁码', '-2 days');
     ins.run('WT-0435', '林屿', '动态门禁码', '-3 days');
   }
+
+  // Seed sample PT logs, body metrics & workout logs for demo member (safe on migration!)
+  const demoUser = db.prepare("SELECT * FROM users WHERE phone = '13800138000'").get();
+  if (demoUser) {
+    if (db.prepare('SELECT COUNT(*) AS c FROM pt_logs').get().c === 0) {
+      const ins = db.prepare(`
+        INSERT INTO pt_logs (user_id, member_no, member_name, coach_name, sessions_delta, remaining_after, note, operator, created_at)
+        VALUES (?, ?, ?, ?, -1, ?, ?, 'WT 店长', datetime('now', '+8 hours', ?))
+      `);
+      ins.run(demoUser.id, demoUser.member_no, demoUser.name, '陈野 · 力量主教练', demoUser.pt_sessions + 1, '卧推起桥与落点轨迹优化（100kg×3）', '-6 days');
+      ins.run(demoUser.id, demoUser.member_no, demoUser.name, '陈野 · 力量主教练', demoUser.pt_sessions, '硬拉锁定段发力与腹压呼吸巩固', '-2 days');
+    }
+
+    if (db.prepare('SELECT COUNT(*) AS c FROM body_metrics').get().c === 0) {
+      const ins = db.prepare(`
+        INSERT INTO body_metrics (user_id, weight_kg, body_fat_pct, muscle_kg, note, measured_at, created_at)
+        VALUES (?, ?, ?, ?, ?, substr(datetime('now', '+8 hours', ?), 1, 10), datetime('now', '+8 hours', ?))
+      `);
+      ins.run(demoUser.id, 77.6, 15.8, 37.8, '周期前基线体测', '-30 days', '-30 days');
+      ins.run(demoUser.id, 76.4, 14.2, 38.6, '力量增长且体脂下降 1.6%', '-3 days', '-3 days');
+    }
+
+    if (db.prepare('SELECT COUNT(*) AS c FROM workout_logs').get().c === 0) {
+      const ins = db.prepare(`
+        INSERT INTO workout_logs (user_id, muscle_key, exercise, weight_kg, reps, sets, volume_kg, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', '+8 hours', ?))
+      `);
+      ins.run(demoUser.id, 'chest', '平板杠铃卧推', 90, 6, 5, 2700, '-1 days');
+      ins.run(demoUser.id, 'quads', '颈后杠铃深蹲', 130, 5, 5, 3250, '-3 days');
+    }
+  }
 }
 
 seedIfEmpty();
@@ -293,4 +410,6 @@ module.exports = {
   db,
   DB_PATH,
   sanitizeUser,
+  getBeijingDateStr,
+  runDailyMembershipTick,
 };

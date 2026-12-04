@@ -84,7 +84,7 @@
     document.getElementById('adminDialogSub').textContent = sub;
     document.getElementById('adminDialogTitle').textContent = title;
     document.getElementById('adminDialogBody').innerHTML = bodyHtml;
-    dlg.showModal();
+    if (!dlg.open) dlg.showModal();
   }
 
   // ==================== LOGIN SCREEN ====================
@@ -95,7 +95,7 @@
           <div class="row-gap" style="margin-bottom:18px;">
             <div style="width:40px;height:40px;border-radius:12px;background:#0d0d10;color:#fff;font-weight:900;display:flex;align-items:center;justify-content:center;">WT</div>
             <div>
-              <div class="mono text-xs subtle">WT·OS OPERATIONS</div>
+              <div class="mono text-xs subtle">WT·OS OPERATIONS 3.0</div>
               <div class="text-lg bold">WT·顽铁 门店管理系统</div>
             </div>
           </div>
@@ -105,11 +105,11 @@
           <form id="loginForm" class="stack-sm">
             <div>
               <label class="field-label" for="lUser">店长账号</label>
-              <input id="lUser" class="field-input" value="admin" required />
+              <input id="lUser" class="field-input" autocomplete="username" value="admin" required />
             </div>
             <div>
               <label class="field-label" for="lPass">登录密码</label>
-              <input id="lPass" type="password" class="field-input" value="wt2026" required />
+              <input id="lPass" type="password" class="field-input" autocomplete="current-password" value="wt2026" required />
             </div>
             <button type="submit" class="btn btn-dark btn-block" style="margin-top:10px;">进入 WT·OS 控制台</button>
           </form>
@@ -132,7 +132,7 @@
         });
         if (res.user.role !== 'admin') throw new Error('该账号无店长管理权限');
         localStorage.setItem(ADMIN_TOKEN_KEY, res.token);
-        toast('欢迎进入 WT·OS');
+        toast('欢迎进入 WT·OS 3.0');
         await loadDash();
       } catch (err) {
         toast(err.message);
@@ -300,7 +300,7 @@
           method: 'POST',
           body: JSON.stringify({
             planName: sel.value || undefined,
-            itemName: sel.value || `会籍/课时充值`,
+            itemName: sel.value || '会籍/课时充值',
             addDays: Number(document.getElementById('rnDays').value),
             addPt: Number(document.getElementById('rnPt').value),
             amount: Number(document.getElementById('rnAmount').value),
@@ -317,6 +317,157 @@
     });
   }
 
+  // Member 360° Profile Modal: PT Deduction + Body Composition Metrics
+  async function openMemberProfileModal(memberId, activeTab = 'pt') {
+    try {
+      const detail = await api(`/api/admin/members/${memberId}/detail`);
+      const m = detail.member;
+      const coaches = ui.dash.coaches;
+
+      const ptHtml = `
+        <div class="glass-dark r-2xl row" style="padding:12px 14px;margin-bottom:12px;">
+          <div>
+            <div class="mono text-xs white-subtle">REMAINING PT SESSIONS</div>
+            <div class="text-xl bold tnum">${m.ptSessions} 节 <span class="text-xs white-muted" style="font-weight:500;">· 会籍剩 ${m.daysLeft} 天</span></div>
+          </div>
+          <span class="pill glass-dark">SBD ${m.sbdTotal} kg</span>
+        </div>
+
+        <form id="ptDeductForm" class="stack-sm" style="margin-bottom:14px;">
+          <div class="grid-2">
+            <div>
+              <label class="field-label white-muted" for="pdCoach">授课教练</label>
+              <select id="pdCoach" class="field-input-dark">
+                ${coaches.length ? coaches.map((co) => `<option value="${esc(co.name)} · ${esc(co.title)}" style="color:#000;">${esc(co.name)} · ${esc(co.title)}</option>`).join('') : '<option value="值班主教练" style="color:#000;">值班主教练</option>'}
+              </select>
+            </div>
+            <div>
+              <label class="field-label white-muted" for="pdCount">本次核销节数</label>
+              <input id="pdCount" type="number" min="1" max="5" value="1" class="field-input-dark" />
+            </div>
+          </div>
+          <div>
+            <label class="field-label white-muted" for="pdNote">本次训练内容与复盘（会员端同步可见）</label>
+            <input id="pdNote" class="field-input-dark" placeholder="例如：深蹲动作精雕 120kg×5×4，髋屈改善" />
+          </div>
+          <button type="submit" class="btn btn-white btn-block" ${m.ptSessions <= 0 ? 'disabled style="opacity:0.5;cursor:not-allowed;"' : ''}>
+            ${m.ptSessions <= 0 ? '暂无可用私教课时' : '确认核销消课并同步至会员手机'}
+          </button>
+        </form>
+
+        <div class="mono text-xs white-subtle" style="margin-bottom:6px;">消课审计流水 (${detail.ptLogs.length})</div>
+        <div class="stack-sm">
+          ${detail.ptLogs.length === 0 ? `<div class="text-xs white-muted">暂无消课记录</div>` : detail.ptLogs.map((l) => `
+            <div class="glass-dark r-xl" style="padding:10px 12px;">
+              <div class="row">
+                <span class="text-xs bold">${esc(l.coach_name)}</span>
+                <span class="mono text-xs" style="color:#fda4af;">${l.sessions_delta} 节（余 ${l.remaining_after} 节）</span>
+              </div>
+              ${l.note ? `<div class="text-xs white-muted" style="margin-top:3px;">${esc(l.note)}</div>` : ''}
+              <div class="mono text-xs white-subtle" style="margin-top:3px;">${esc(l.created_at)} · 经办 ${esc(l.operator)}</div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+
+      const latest = detail.metrics[0];
+      const metricsHtml = `
+        <form id="metricForm" class="stack-sm" style="margin-bottom:14px;">
+          <div class="grid-3">
+            <div>
+              <label class="field-label white-muted" for="mtWeight">体重 (kg)</label>
+              <input id="mtWeight" type="number" step="0.1" required class="field-input-dark" value="${latest ? latest.weight_kg : 70.0}" />
+            </div>
+            <div>
+              <label class="field-label white-muted" for="mtFat">体脂率 (%)</label>
+              <input id="mtFat" type="number" step="0.1" required class="field-input-dark" value="${latest ? latest.body_fat_pct : 16.5}" />
+            </div>
+            <div>
+              <label class="field-label white-muted" for="mtMuscle">骨骼肌 (kg)</label>
+              <input id="mtMuscle" type="number" step="0.1" required class="field-input-dark" value="${latest ? latest.muscle_kg : 34.5}" />
+            </div>
+          </div>
+          <div>
+            <label class="field-label white-muted" for="mtNote">体测评估建议（会员端同步展示）</label>
+            <input id="mtNote" class="field-input-dark" placeholder="例如：核心肌量提升明显，下月继续增肌周期" />
+          </div>
+          <button type="submit" class="btn btn-white btn-block">录入本次体测数据</button>
+        </form>
+
+        <div class="mono text-xs white-subtle" style="margin-bottom:6px;">历次体测档案 (${detail.metrics.length})</div>
+        <div class="stack-sm">
+          ${detail.metrics.length === 0 ? `<div class="text-xs white-muted">暂无体测记录，上方可立即录入。</div>` : detail.metrics.map((r) => `
+            <div class="glass-dark r-xl" style="padding:10px 12px;">
+              <div class="row">
+                <span class="mono text-xs white-subtle">${esc(r.measured_at)}</span>
+                <span class="mono text-xs bold tnum">体重 ${r.weight_kg}kg · 体脂 ${r.body_fat_pct}% · 骨骼肌 ${r.muscle_kg}kg</span>
+              </div>
+              ${r.note ? `<div class="text-xs white-muted" style="margin-top:4px;">${esc(r.note)}</div>` : ''}
+            </div>
+          `).join('')}
+        </div>
+      `;
+
+      openModal(
+        `360° PROFILE // ${m.memberNo}`,
+        `${m.name} — 私教消课与体测档案`,
+        `
+          <div class="modal-tab-row">
+            <button type="button" data-mtab="pt" class="modal-tab ${activeTab === 'pt' ? 'active' : ''}">私教消课 (${m.ptSessions}节)</button>
+            <button type="button" data-mtab="metrics" class="modal-tab ${activeTab === 'metrics' ? 'active' : ''}">体测档案 (${detail.metrics.length})</button>
+          </div>
+          ${activeTab === 'pt' ? ptHtml : metricsHtml}
+        `
+      );
+
+      document.querySelectorAll('[data-mtab]').forEach((b) => {
+        b.addEventListener('click', () => openMemberProfileModal(memberId, b.dataset.mtab));
+      });
+
+      const pdForm = document.getElementById('ptDeductForm');
+      if (pdForm) {
+        pdForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          try {
+            const res = await api(`/api/admin/members/${memberId}/pt-deduct`, {
+              method: 'POST',
+              body: JSON.stringify({
+                coachName: document.getElementById('pdCoach').value,
+                count: Number(document.getElementById('pdCount').value),
+                note: document.getElementById('pdNote').value,
+              }),
+            });
+            toast(`消课成功！剩余私教 ${res.remainingAfter} 节`);
+            await loadDash();
+            await openMemberProfileModal(memberId, 'pt');
+          } catch (err) { toast(err.message); }
+        });
+      }
+
+      const mtForm = document.getElementById('metricForm');
+      if (mtForm) {
+        mtForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          try {
+            await api(`/api/admin/members/${memberId}/metrics`, {
+              method: 'POST',
+              body: JSON.stringify({
+                weightKg: Number(document.getElementById('mtWeight').value),
+                bodyFatPct: Number(document.getElementById('mtFat').value),
+                muscleKg: Number(document.getElementById('mtMuscle').value),
+                note: document.getElementById('mtNote').value,
+              }),
+            });
+            toast('体测数据已录入并同步到会员端');
+            await openMemberProfileModal(memberId, 'metrics');
+          } catch (err) { toast(err.message); }
+        });
+      }
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
   function openEditMemberModal(member) {
     openModal(
       `EDIT // ${member.memberNo}`,
@@ -331,8 +482,8 @@
             <div>
               <label class="field-label white-muted" for="emStatus">会籍状态</label>
               <select id="emStatus" class="field-input-dark">
-                <option value="active" ${member.status === 'active' ? 'selected' : ''} style="color:#000;">正常有效</option>
-                <option value="paused" ${member.status === 'paused' ? 'selected' : ''} style="color:#000;">请假停卡</option>
+                <option value="active" ${member.status === 'active' ? 'selected' : ''} style="color:#000;">正常有效（每日自动扣天）</option>
+                <option value="paused" ${member.status === 'paused' ? 'selected' : ''} style="color:#000;">请假停卡（自动冻结不扣天）</option>
               </select>
             </div>
           </div>
@@ -399,6 +550,136 @@
       } catch (err) {
         toast(err.message);
       }
+    });
+  }
+
+  function openEditClassModal(cls) {
+    const coaches = ui.dash.coaches;
+    openModal(
+      'EDIT SCHEDULE // WT·顽铁',
+      `编辑排课 — ${cls.title}`,
+      `
+        <form id="editClsForm" class="stack-sm">
+          <div>
+            <label class="field-label white-muted" for="ecTitle">课程名称</label>
+            <input id="ecTitle" class="field-input-dark" required value="${esc(cls.title)}" />
+          </div>
+          <div class="grid-2">
+            <div>
+              <label class="field-label white-muted" for="ecDay">日期</label>
+              <select id="ecDay" class="field-input-dark">
+                <option value="0" ${cls.day_offset === 0 ? 'selected' : ''} style="color:#000;">今天</option>
+                <option value="1" ${cls.day_offset === 1 ? 'selected' : ''} style="color:#000;">明天</option>
+                <option value="2" ${cls.day_offset === 2 ? 'selected' : ''} style="color:#000;">后天</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label white-muted" for="ecTime">上课时段</label>
+              <input id="ecTime" class="field-input-dark" required value="${esc(cls.time_range)}" />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label class="field-label white-muted" for="ecCoach">授课教练</label>
+              <select id="ecCoach" class="field-input-dark">
+                ${coaches.map((co) => {
+                  const val = `${co.name} · ${co.title}`;
+                  return `<option value="${esc(val)}" ${cls.coach === val ? 'selected' : ''} style="color:#000;">${esc(val)}</option>`;
+                }).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="field-label white-muted" for="ecCat">类型</label>
+              <select id="ecCat" class="field-input-dark">
+                <option value="group" ${cls.category === 'group' ? 'selected' : ''} style="color:#000;">力量小班</option>
+                <option value="pt" ${cls.category === 'pt' ? 'selected' : ''} style="color:#000;">1v1 私教</option>
+                <option value="rehab" ${cls.category === 'rehab' ? 'selected' : ''} style="color:#000;">体态恢复</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label class="field-label white-muted" for="ecRoom">训练区域</label>
+              <input id="ecRoom" class="field-input-dark" value="${esc(cls.room)}" />
+            </div>
+            <div>
+              <label class="field-label white-muted" for="ecCap">名额上限</label>
+              <input id="ecCap" type="number" min="1" max="40" class="field-input-dark" value="${cls.capacity}" />
+            </div>
+          </div>
+          <button type="submit" class="btn btn-white btn-block" style="margin-top:8px;">保存排课变更</button>
+        </form>
+      `
+    );
+
+    document.getElementById('editClsForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/admin/classes', {
+          method: 'POST',
+          body: JSON.stringify({
+            id: cls.id,
+            title: document.getElementById('ecTitle').value,
+            dayOffset: Number(document.getElementById('ecDay').value),
+            timeRange: document.getElementById('ecTime').value,
+            coach: document.getElementById('ecCoach').value,
+            category: document.getElementById('ecCat').value,
+            room: document.getElementById('ecRoom').value,
+            capacity: Number(document.getElementById('ecCap').value),
+          }),
+        });
+        dlg.close();
+        toast('排课已更新');
+        await loadDash();
+      } catch (err) { toast(err.message); }
+    });
+  }
+
+  function openCoachModal(coach = null) {
+    openModal(
+      'COACH PROFILE // WT·顽铁',
+      coach ? `编辑教练：${coach.name}` : '新增教练成员',
+      `
+        <form id="coachEditForm" class="stack-sm">
+          <div class="grid-2">
+            <div>
+              <label class="field-label white-muted" for="ceName">姓名</label>
+              <input id="ceName" class="field-input-dark" required value="${esc(coach?.name || '')}" />
+            </div>
+            <div>
+              <label class="field-label white-muted" for="ceTitle">头衔</label>
+              <input id="ceTitle" class="field-input-dark" value="${esc(coach?.title || '认证力量教练')}" />
+            </div>
+          </div>
+          <div>
+            <label class="field-label white-muted" for="ceSpec">擅长方向（同步展示在官网教练团队）</label>
+            <input id="ceSpec" class="field-input-dark" value="${esc(coach?.specialty || '')}" placeholder="例如：SBD 力量举 / 减脂塑形 / 体态康复" />
+          </div>
+          <div>
+            <label class="field-label white-muted" for="cePhone">联系电话（仅后台可见）</label>
+            <input id="cePhone" class="field-input-dark" value="${esc(coach?.phone || '')}" placeholder="138xxxxxxxx" />
+          </div>
+          <button type="submit" class="btn btn-white btn-block" style="margin-top:6px;">保存并同步至官网</button>
+        </form>
+      `
+    );
+    document.getElementById('coachEditForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/admin/coaches', {
+          method: 'POST',
+          body: JSON.stringify({
+            id: coach?.id,
+            name: document.getElementById('ceName').value,
+            title: document.getElementById('ceTitle').value,
+            specialty: document.getElementById('ceSpec').value,
+            phone: document.getElementById('cePhone').value,
+          }),
+        });
+        dlg.close();
+        toast('教练档案已同步更新');
+        await loadDash();
+      } catch (err) { toast(err.message); }
     });
   }
 
@@ -488,11 +769,13 @@
             <div class="glass-dark r-xl row" style="padding:10px 12px;">
               <div>
                 <div class="text-sm bold">${esc(r.name)} <span class="mono text-xs white-subtle">${esc(r.memberNo)}</span></div>
-                <div class="text-xs white-muted">${esc(r.phone)} · ${r.status === 'checked_in' ? '已签到' : (r.status === 'waitlist' ? '候补中' : '已预约')}</div>
+                <div class="text-xs white-muted">${esc(r.phone)} · ${r.status === 'checked_in' ? '已签到' : (r.status === 'waitlist' ? '候补排队中' : '已预约待签')}</div>
               </div>
               ${r.status === 'checked_in'
                 ? `<span class="pill glass-dark">已签 ✓</span>`
-                : `<button type="button" data-bk-check="${r.bookingId}" class="btn btn-white btn-sm">签到核销</button>`}
+                : (r.status === 'waitlist'
+                  ? `<span class="pill glass-dark" style="color:#fdba74;">候补</span>`
+                  : `<button type="button" data-bk-check="${r.bookingId}" class="btn btn-white btn-sm">签到核销</button>`)}
             </div>
           `).join('')}
         </div>
@@ -518,7 +801,7 @@
 
   // ==================== MAIN SECTION RENDERERS ====================
   function renderSectionBody() {
-    const { store, zones, members, coaches, plans, classes, leads, transactions, checkins, stats } = ui.dash;
+    const { store, zones, members, coaches, plans, classes, leads, transactions, checkins, ptLogs, stats, system } = ui.dash;
 
     if (ui.section === 'overview') {
       const maxBar = Math.max(4, ...stats.trend.map((t) => t.count));
@@ -541,7 +824,7 @@
                 <span class="pill glass-dark" style="padding:2px 8px;">今日 ¥${Number(stats.todayRevenue).toLocaleString('zh-CN')}</span>
               </div>
               <div class="nike-type text-3xl black tnum" style="margin-top:6px;">¥${Number(stats.monthRevenue).toLocaleString('zh-CN')}</div>
-              <div class="text-xs white-muted" style="margin-top:4px;">本月实收营业额</div>
+              <div class="text-xs white-muted" style="margin-top:4px;">本月实收（累计 ¥${Number(stats.totalRevenue).toLocaleString('zh-CN')}）</div>
             </div>
 
             <div class="glass-light r-2xl" style="padding:18px;">
@@ -550,7 +833,7 @@
                 ${stats.expiringCount > 0 ? `<button type="button" id="jumpExpiring" class="tag tag-warn" style="border:none;">${stats.expiringCount} 人将到期 ›</button>` : `<span class="tag tag-ok">健康</span>`}
               </div>
               <div class="nike-type text-3xl black tnum" style="margin-top:6px;">${stats.activeMembers} <span class="text-sm muted" style="font-family:var(--font-sans);">/ ${members.length}</span></div>
-              <div class="text-xs muted" style="margin-top:4px;">有效会员 / 总建档</div>
+              <div class="text-xs muted" style="margin-top:4px;">有效会员 · 剩余私教池 ${stats.totalPtRemaining} 节</div>
             </div>
 
             <div class="glass-light r-2xl" style="padding:18px;">
@@ -559,7 +842,7 @@
                 ${stats.newLeads > 0 ? `<button type="button" id="jumpLeads" class="tag tag-dark" style="border:none;">${stats.newLeads} 条新线索</button>` : `<span class="tag tag-ok">已清零</span>`}
               </div>
               <div class="nike-type text-3xl black tnum" style="margin-top:6px;">${stats.todayCheckins}</div>
-              <div class="text-xs muted" style="margin-top:4px;">今日核销入馆人次</div>
+              <div class="text-xs muted" style="margin-top:4px;">今日核销入馆 · 今日消私教 ${stats.todayPtDeducted} 节</div>
             </div>
           </section>
 
@@ -656,7 +939,7 @@
           <div class="row" style="flex-wrap:wrap;">
             <div>
               <div class="mono text-xs subtle">MEMBER CRM (${members.length})</div>
-              <h2 class="text-base bold" style="margin:2px 0 0;">会员资产、续费、停卡与 PR 档案管理</h2>
+              <h2 class="text-base bold" style="margin:2px 0 0;">会员资产、续费、私教消课、体测与停卡档案</h2>
             </div>
             <div class="row-gap" style="flex-wrap:wrap;">
               <button type="button" id="exportMemCsv" class="btn btn-outline btn-sm">导出 CSV 表格</button>
@@ -703,8 +986,9 @@
                       <td class="mono tnum">${m.ptSessions} 节</td>
                       <td class="mono tnum">${m.sbdTotal} kg</td>
                       <td style="text-align:right;white-space:nowrap;">
-                        <button type="button" data-m-renew="${m.id}" class="btn btn-dark btn-sm">续卡/充课</button>
-                        <button type="button" data-m-edit="${m.id}" class="btn btn-soft btn-sm">编辑/停卡</button>
+                        <button type="button" data-m-profile="${m.id}" class="btn btn-dark btn-sm">消课/体测</button>
+                        <button type="button" data-m-renew="${m.id}" class="btn btn-soft btn-sm">续卡</button>
+                        <button type="button" data-m-edit="${m.id}" class="btn btn-outline btn-sm">编辑</button>
                         <button type="button" data-m-in="${m.id}" class="btn btn-outline btn-sm">入馆</button>
                       </td>
                     </tr>
@@ -722,7 +1006,7 @@
         <div class="stack-lg">
           <section class="glass-light r-3xl stack" style="padding:22px;">
             <div class="mono text-xs subtle">PUBLISH CLASS</div>
-            <h2 class="text-base bold" style="margin:0;">发布新团课 / 1v1 私教档期</h2>
+            <h2 class="text-base bold" style="margin:0;">发布新团课 / 1v1 私教档期（满员自动开启候补递补）</h2>
             <form id="newClassForm" class="kpi-grid" style="align-items:end;">
               <div>
                 <label class="field-label" for="ncTitle">课程名称</label>
@@ -777,13 +1061,14 @@
                   ${classes.map((c) => `
                     <tr>
                       <td class="mono bold">${esc(c.day_label)} ${esc(c.time_range)}</td>
-                      <td class="bold">${esc(c.title)}</td>
+                      <td class="bold">${esc(c.title)} ${c.waitlistCount > 0 ? `<span class="tag tag-warn">候补 ${c.waitlistCount}</span>` : ''}</td>
                       <td class="muted">${esc(c.coach)} · ${esc(c.room)}</td>
                       <td class="mono tnum">${c.booked_count} / ${c.capacity}</td>
                       <td class="mono tnum">${c.checked_in_count} 人</td>
                       <td style="text-align:right;white-space:nowrap;">
-                        <button type="button" data-roster="${c.id}" class="btn btn-dark btn-sm">点名名单 (${c.roster.length})</button>
-                        <button type="button" data-quick-ci="${c.id}" class="btn btn-soft btn-sm">签到+1</button>
+                        <button type="button" data-roster="${c.id}" class="btn btn-dark btn-sm">点名 (${c.roster.length})</button>
+                        <button type="button" data-edit-cls="${c.id}" class="btn btn-soft btn-sm">编辑</button>
+                        <button type="button" data-quick-ci="${c.id}" class="btn btn-outline btn-sm">签到+1</button>
                         <button type="button" data-del-cls="${c.id}" class="btn btn-outline btn-sm">删除</button>
                       </td>
                     </tr>
@@ -830,6 +1115,7 @@
     }
 
     if (ui.section === 'finance') {
+      const totalRev = Math.max(1, Number(stats.totalRevenue || 0));
       return `
         <div class="stack-lg">
           <section class="grid-3">
@@ -846,7 +1132,44 @@
             <div class="glass-light r-2xl" style="padding:20px;">
               <div class="mono text-xs subtle">ALL-TIME REVENUE</div>
               <div class="nike-type text-3xl black tnum" style="margin-top:6px;">¥${Number(stats.totalRevenue).toLocaleString('zh-CN')}</div>
-              <div class="text-xs muted">历史总流水</div>
+              <div class="text-xs muted">历史总流水（${transactions.length} 笔）</div>
+            </div>
+          </section>
+
+          <section class="split-2">
+            <div class="glass-light r-3xl stack" style="padding:22px;">
+              <div class="mono text-xs subtle">PAYMENT CHANNELS</div>
+              <h2 class="text-base bold" style="margin:0;">收款渠道分布统计</h2>
+              <div class="stack-sm">
+                ${stats.payBreakdown.length === 0 ? `<div class="text-xs subtle">暂无流水</div>` : stats.payBreakdown.map((ch) => {
+                  const pct = Math.max(4, Math.round((ch.total / totalRev) * 100));
+                  return `
+                    <div class="pay-row">
+                      <div class="row text-xs">
+                        <span class="bold">${esc(ch.method)} <span class="muted" style="font-weight:500;">(${ch.count} 笔)</span></span>
+                        <span class="mono bold tnum">¥${Number(ch.total).toLocaleString('zh-CN')} (${pct}%)</span>
+                      </div>
+                      <div class="pay-track"><div class="pay-fill" style="width:${pct}%;"></div></div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            <div class="glass-light r-3xl stack" style="padding:22px;">
+              <div class="mono text-xs subtle">PT CONSUMPTION AUDIT</div>
+              <h2 class="text-base bold" style="margin:0;">近期私教消课核销流水</h2>
+              <div class="stack-sm">
+                ${ptLogs.length === 0 ? `<div class="text-xs subtle">暂无消课记录</div>` : ptLogs.slice(0, 5).map((l) => `
+                  <div class="row" style="background:rgba(255,255,255,0.78);border-radius:12px;padding:9px 12px;">
+                    <div>
+                      <div class="text-xs bold">${esc(l.member_name)} · <span class="muted" style="font-weight:500;">${esc(l.coach_name)}</span></div>
+                      <div class="text-xs subtle">${esc(l.note || '常规私教训练')} · ${esc(l.created_at)}</div>
+                    </div>
+                    <span class="tag tag-warn mono">${l.sessions_delta}节 (余${l.remaining_after})</span>
+                  </div>
+                `).join('')}
+              </div>
             </div>
           </section>
 
@@ -882,7 +1205,7 @@
             <div class="table-wrap">
               <table class="wt-table">
                 <thead>
-                  <tr><th>时间</th><th>客户</th><th>收费项目</th><th>金额</th><th>支付方式</th><th>经办 / 备注</th></tr>
+                  <tr><th>时间</th><th>客户</th><th>收费项目</th><th>金额</th><th>支付方式</th><th>经办 / 备注</th><th style="text-align:right;">操作</th></tr>
                 </thead>
                 <tbody>
                   ${transactions.map((t) => `
@@ -893,6 +1216,7 @@
                       <td class="mono bold tnum">+¥${Number(t.amount).toLocaleString('zh-CN')}</td>
                       <td><span class="tag tag-ok">${esc(t.pay_method)}</span></td>
                       <td class="text-xs muted">${esc(t.operator)}${t.note ? ` · ${esc(t.note)}` : ''}</td>
+                      <td style="text-align:right;"><button type="button" data-del-tx="${t.id}" class="btn btn-soft btn-sm">作废</button></td>
                     </tr>
                   `).join('')}
                 </tbody>
@@ -962,7 +1286,7 @@
       <div class="split-2">
         <section class="glass-light r-3xl stack" style="padding:22px;">
           <div class="mono text-xs subtle">STORE PROFILE</div>
-          <h2 class="text-base bold" style="margin:0;">门店信息配置（同步至 H5 与官网）</h2>
+          <h2 class="text-base bold" style="margin:0;">门店信息配置（即时同步至 H5 与官网）</h2>
           <form id="storeProfileForm" class="stack-sm">
             <div>
               <label class="field-label" for="spName">门店名称</label>
@@ -983,7 +1307,7 @@
               </div>
             </div>
             <div>
-              <label class="field-label" for="spNotice">门店标语 / 公告</label>
+              <label class="field-label" for="spNotice">门店标语 / 实时公告（展示在会员端首页与官网）</label>
               <input id="spNotice" class="field-input" value="${esc(store.notice || '')}" />
             </div>
             <button type="submit" class="btn btn-dark btn-block" style="margin-top:6px;">保存门店信息</button>
@@ -1007,19 +1331,13 @@
 
         <div class="stack">
           <section class="glass-light r-3xl stack" style="padding:22px;">
-            <div class="mono text-xs subtle">COACH TEAM</div>
-            <h2 class="text-base bold" style="margin:0;">教练团队管理（排课下拉自动读取）</h2>
-            <form id="addCoachForm" class="grid-3" style="align-items:end;">
+            <div class="row">
               <div>
-                <label class="field-label" for="coName">教练姓名</label>
-                <input id="coName" class="field-input" required placeholder="例如：阿哲" />
+                <div class="mono text-xs subtle">COACH TEAM</div>
+                <h2 class="text-base bold" style="margin:2px 0 0;">教练团队管理（同步官网 &amp; 排课）</h2>
               </div>
-              <div>
-                <label class="field-label" for="coTitle">头衔</label>
-                <input id="coTitle" class="field-input" value="认证力量教练" />
-              </div>
-              <button type="submit" class="btn btn-dark" style="height:42px;">+ 添加教练</button>
-            </form>
+              <button type="button" id="openAddCoachBtn" class="btn btn-dark btn-sm">+ 添加教练</button>
+            </div>
             <div class="stack-sm">
               ${coaches.map((co) => `
                 <div class="row" style="background:rgba(255,255,255,0.8);border-radius:12px;padding:10px 12px;">
@@ -1027,16 +1345,24 @@
                     <div class="text-sm bold">${esc(co.name)} · <span class="muted" style="font-weight:500;">${esc(co.title)}</span></div>
                     ${co.specialty ? `<div class="text-xs subtle">${esc(co.specialty)}</div>` : ''}
                   </div>
-                  <button type="button" data-del-coach="${co.id}" class="btn btn-soft btn-sm">移除</button>
+                  <div class="row-gap">
+                    <button type="button" data-edit-coach="${co.id}" class="btn btn-soft btn-sm">编辑</button>
+                    <button type="button" data-del-coach="${co.id}" class="btn btn-outline btn-sm">移除</button>
+                  </div>
                 </div>
               `).join('')}
             </div>
           </section>
 
           <section class="card-black r-3xl stack-sm" style="padding:22px;">
-            <div class="mono text-xs white-subtle">DATA OWNERSHIP &amp; BACKUP</div>
-            <h2 class="text-base bold" style="margin:0;">数据自主备份（随时导出本地）</h2>
-            <p class="text-xs white-muted" style="margin:0;">所有会员、约课、财务和签到数据均存储在您独享的 Sealos 持久化盘中，可一键导出全量 JSON 或 CSV 备份。</p>
+            <div class="row">
+              <span class="mono text-xs white-subtle">ENGINE &amp; DATA OWNERSHIP</span>
+              <span class="pill glass-dark">${esc(system?.version || 'WT·OS 3.0')}</span>
+            </div>
+            <h2 class="text-base bold" style="margin:0;">自动扣天引擎与数据自主备份</h2>
+            <p class="text-xs white-muted" style="margin:0;">
+              每日自然日自动扣减有效会员天数（请假停卡自动冻结不扣天），最近同步日：<strong style="color:#fff;">${esc(system?.lastTickDate || '')}</strong> · 数据库大小 ${esc(system?.dbSizeKb || 0)} KB。
+            </p>
             <div class="grid-2" style="padding-top:6px;">
               <button type="button" id="dlBackupJson" class="btn btn-white btn-sm">下载全量 JSON 备份</button>
               <button type="button" id="dlBackupCsv" class="btn glass-dark btn-sm">导出全部会员 CSV</button>
@@ -1091,13 +1417,17 @@
 
         <div class="os-main">
           <header class="os-topbar">
-            <div>
-              <div class="mono text-xs subtle">WT·WANTIE OPERATIONS OS</div>
-              <h1 class="text-lg bold" style="margin:0;">${currentTitle}</h1>
-            </div>
-            <div class="row-gap">
-              <button type="button" id="topAddMemBtn" class="btn btn-dark btn-sm">+ 新增会员</button>
-              <button type="button" id="refreshBtn" class="btn btn-outline btn-sm">刷新数据</button>
+            <div class="os-topbar-inner">
+              <div>
+                <div class="mono text-xs subtle">WT·WANTIE OPERATIONS OS</div>
+                <h1 class="text-lg bold" style="margin:0;">${currentTitle}</h1>
+              </div>
+              <div class="row-gap" style="flex-wrap:wrap;">
+                <a href="/" class="btn btn-soft btn-sm mobile-only">会员端</a>
+                <button type="button" id="mobileLogoutBtn" class="btn btn-soft btn-sm mobile-only" style="color:#be123c;">退出</button>
+                <button type="button" id="topAddMemBtn" class="btn btn-dark btn-sm">+ 新增会员</button>
+                <button type="button" id="refreshBtn" class="btn btn-outline btn-sm">刷新数据</button>
+              </div>
             </div>
           </header>
           <main class="os-content">${renderSectionBody()}</main>
@@ -1116,8 +1446,11 @@
       });
     });
 
+    const doLogout = () => { localStorage.removeItem(ADMIN_TOKEN_KEY); renderLogin(); };
     const logoutBtn = document.getElementById('logoutBtn');
-    if (logoutBtn) logoutBtn.addEventListener('click', () => { localStorage.removeItem(ADMIN_TOKEN_KEY); renderLogin(); });
+    if (logoutBtn) logoutBtn.addEventListener('click', doLogout);
+    const mobileLogoutBtn = document.getElementById('mobileLogoutBtn');
+    if (mobileLogoutBtn) mobileLogoutBtn.addEventListener('click', doLogout);
 
     document.getElementById('topAddMemBtn').addEventListener('click', openAddMemberModal);
     document.getElementById('refreshBtn').addEventListener('click', async () => { await loadDash(); toast('数据已刷新'); });
@@ -1207,6 +1540,9 @@
       mSearch.addEventListener('compositionend', (e) => applySearch(e.target));
     }
 
+    document.querySelectorAll('[data-m-profile]').forEach((b) => {
+      b.addEventListener('click', () => openMemberProfileModal(Number(b.dataset.mProfile), 'pt'));
+    });
     document.querySelectorAll('[data-m-renew]').forEach((b) => {
       b.addEventListener('click', () => {
         const mem = ui.dash.members.find((x) => x.id === Number(b.dataset.mRenew));
@@ -1256,6 +1592,12 @@
       b.addEventListener('click', () => {
         const cls = ui.dash.classes.find((x) => x.id === Number(b.dataset.roster));
         if (cls) openRosterModal(cls);
+      });
+    });
+    document.querySelectorAll('[data-edit-cls]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const cls = ui.dash.classes.find((x) => x.id === Number(b.dataset.editCls));
+        if (cls) openEditClassModal(cls);
       });
     });
     document.querySelectorAll('[data-quick-ci]').forEach((b) => {
@@ -1320,6 +1662,16 @@
         } catch (err) { toast(err.message); }
       });
     }
+    document.querySelectorAll('[data-del-tx]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        if (!confirm('确认作废并删除这笔财务流水？')) return;
+        try {
+          await api(`/api/admin/transactions/${b.dataset.delTx}`, { method: 'DELETE' });
+          toast('已作废该笔流水');
+          await loadDash();
+        } catch (err) { toast(err.message); }
+      });
+    });
 
     // Leads bindings
     document.querySelectorAll('[data-lead-st]').forEach((b) => {
@@ -1381,25 +1733,17 @@
       });
     }
 
-    const coForm = document.getElementById('addCoachForm');
-    if (coForm) {
-      coForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        try {
-          await api('/api/admin/coaches', {
-            method: 'POST',
-            body: JSON.stringify({
-              name: document.getElementById('coName').value,
-              title: document.getElementById('coTitle').value,
-            }),
-          });
-          toast('已添加教练');
-          await loadDash();
-        } catch (err) { toast(err.message); }
+    const addCoBtn = document.getElementById('openAddCoachBtn');
+    if (addCoBtn) addCoBtn.addEventListener('click', () => openCoachModal(null));
+    document.querySelectorAll('[data-edit-coach]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const co = ui.dash.coaches.find((x) => x.id === Number(b.dataset.editCoach));
+        if (co) openCoachModal(co);
       });
-    }
+    });
     document.querySelectorAll('[data-del-coach]').forEach((b) => {
       b.addEventListener('click', async () => {
+        if (!confirm('确认移除该教练？')) return;
         try {
           await api(`/api/admin/coaches/${b.dataset.delCoach}`, { method: 'DELETE' });
           toast('已移除教练');

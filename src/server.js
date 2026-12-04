@@ -2,7 +2,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const { URL } = require('node:url');
-const { db, DB_PATH, sanitizeUser } = require('./db');
+const { db, DB_PATH, sanitizeUser, getBeijingDateStr, runDailyMembershipTick } = require('./db');
 const {
   hashPassword,
   verifyPassword,
@@ -27,6 +27,17 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
 };
+
+// Lightweight daily-tick memoizer so we only run DB update once per Beijing calendar day
+let lastCheckedDay = '';
+function ensureDailyTick() {
+  const today = getBeijingDateStr();
+  if (lastCheckedDay !== today) {
+    runDailyMembershipTick();
+    lastCheckedDay = today;
+  }
+}
+ensureDailyTick();
 
 function sendJson(res, status, data) {
   res.writeHead(status, {
@@ -121,10 +132,19 @@ async function handleApi(req, res, urlObj) {
   const method = req.method;
   const pathname = urlObj.pathname;
 
+  ensureDailyTick();
+
   // 1. Health Check
   if (method === 'GET' && pathname === '/api/health') {
     const members = db.prepare("SELECT COUNT(*) AS c FROM users WHERE role = 'member'").get().c;
-    return sendJson(res, 200, { status: 'ok', service: 'wt-wantie-app', members });
+    const store = db.prepare('SELECT last_tick_date FROM store_status WHERE id = 1').get();
+    return sendJson(res, 200, {
+      status: 'ok',
+      service: 'wt-wantie-app',
+      version: '3.0',
+      members,
+      lastTickDate: store?.last_tick_date || '',
+    });
   }
 
   // 2. Public Overview (H5 + Website)
@@ -132,6 +152,7 @@ async function handleApi(req, res, urlObj) {
     const store = db.prepare('SELECT * FROM store_status WHERE id = 1').get();
     const zones = db.prepare('SELECT * FROM equipment_zones ORDER BY sort_order ASC').all();
     const plans = db.prepare('SELECT * FROM plans WHERE enabled = 1 ORDER BY sort_order ASC, id ASC').all();
+    const coaches = db.prepare('SELECT id, name, title, specialty FROM coaches WHERE active = 1 ORDER BY id ASC').all();
     const user = getEffectiveUser(req);
     const isDemoGuest = !getAuthUser(req);
 
@@ -141,6 +162,7 @@ async function handleApi(req, res, urlObj) {
       : [];
     const bookingMap = new Map(userBookings.map((b) => [b.class_id, b.status]));
 
+    const waitlistStmt = db.prepare("SELECT COUNT(*) AS c FROM bookings WHERE class_id = ? AND status = 'waitlist'");
     const enrichedClasses = classes.map((c) => ({
       id: c.id,
       dayOffset: c.day_offset,
@@ -153,9 +175,23 @@ async function handleApi(req, res, urlObj) {
       capacity: c.capacity,
       bookedCount: c.booked_count,
       checkedInCount: c.checked_in_count,
+      waitlistCount: waitlistStmt.get(c.id).c,
       leftCount: Math.max(0, c.capacity - c.booked_count),
       myStatus: bookingMap.get(c.id) || null,
     }));
+
+    const myPtLogs = user
+      ? db.prepare('SELECT id, coach_name AS coachName, sessions_delta AS delta, remaining_after AS remainingAfter, note, created_at AS createdAt FROM pt_logs WHERE user_id = ? ORDER BY id DESC LIMIT 12').all(user.id)
+      : [];
+    const myMetrics = user
+      ? db.prepare('SELECT id, weight_kg AS weightKg, body_fat_pct AS bodyFatPct, muscle_kg AS muscleKg, note, measured_at AS measuredAt FROM body_metrics WHERE user_id = ? ORDER BY measured_at DESC, id DESC LIMIT 8').all(user.id)
+      : [];
+    const myWorkouts = user
+      ? db.prepare('SELECT id, muscle_key AS muscleKey, exercise, weight_kg AS weightKg, reps, sets, volume_kg AS volumeKg, created_at AS createdAt FROM workout_logs WHERE user_id = ? ORDER BY id DESC LIMIT 8').all(user.id)
+      : [];
+    const myCheckins = user
+      ? db.prepare('SELECT id, method, created_at AS createdAt FROM checkins WHERE user_id = ? OR member_no = ? ORDER BY id DESC LIMIT 8').all(user.id, user.member_no)
+      : [];
 
     return sendJson(res, 200, {
       store: {
@@ -177,6 +213,7 @@ async function handleApi(req, res, urlObj) {
         totalCount: z.total_count,
         presetMoves: z.preset_moves,
       })),
+      coaches,
       classes: enrichedClasses,
       plans: plans.map((p) => ({
         id: p.id,
@@ -191,6 +228,10 @@ async function handleApi(req, res, urlObj) {
         featured: Boolean(p.featured),
       })),
       user: sanitizeUser(user),
+      myPtLogs,
+      myMetrics,
+      myWorkouts,
+      myCheckins,
       isDemoGuest,
     });
   }
@@ -231,6 +272,23 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 201, { token, user: sanitizeUser(user) });
   }
 
+  // 4b. Member Self-Service Password Update
+  if (method === 'POST' && pathname === '/api/auth/password') {
+    const user = getAuthUser(req);
+    if (!user) return sendJson(res, 401, { error: '请先登录您的个人账号后再修改密码' });
+    const body = await readJsonBody(req);
+    const oldPassword = String(body.oldPassword || '');
+    const newPassword = String(body.newPassword || '');
+    if (!verifyPassword(oldPassword, user.password_hash)) {
+      return sendJson(res, 400, { error: '原密码不正确' });
+    }
+    if (newPassword.length < 6) {
+      return sendJson(res, 400, { error: '新密码至少 6 位' });
+    }
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(newPassword), user.id);
+    return sendJson(res, 200, { ok: true });
+  }
+
   // 5. Dynamic 60s QR Pass
   if (method === 'GET' && pathname === '/api/pass/qr') {
     const user = getEffectiveUser(req);
@@ -247,13 +305,14 @@ async function handleApi(req, res, urlObj) {
     });
   }
 
-  // 6. Toggle Class Booking (Atomic Anti-Oversell)
+  // 6. Toggle Class Booking (Atomic Anti-Oversell + Waitlist FIFO Auto-Promotion)
   const bookMatch = pathname.match(/^\/api\/classes\/(\d+)\/toggle-book$/);
   if (method === 'POST' && bookMatch) {
     const classId = Number(bookMatch[1]);
     const user = getEffectiveUser(req);
     if (!user) return sendJson(res, 401, { error: '请先登录' });
     if (user.status === 'paused') return sendJson(res, 400, { error: '当前处于停卡状态，请联系店长恢复后再约课' });
+    if (user.days_left <= 0) return sendJson(res, 400, { error: '当前会籍已到期（0天），请续卡后再约课' });
 
     try {
       db.exec('BEGIN IMMEDIATE');
@@ -265,12 +324,30 @@ async function handleApi(req, res, urlObj) {
       const existing = db.prepare('SELECT * FROM bookings WHERE user_id = ? AND class_id = ?').get(user.id, classId);
 
       let action = '';
+      let promotedName = null;
       if (existing) {
-        db.prepare('DELETE FROM bookings WHERE id = ?').run(existing.id);
-        if (existing.status === 'booked' || existing.status === 'checked_in') {
-          db.prepare('UPDATE classes SET booked_count = MAX(0, booked_count - 1) WHERE id = ?').run(classId);
+        if (existing.status === 'checked_in') {
+          db.exec('ROLLBACK');
+          return sendJson(res, 400, { error: '该课程已完成签到核销，无法取消' });
         }
-        action = existing.status === 'waitlist' ? 'unwaitlisted' : 'cancelled';
+        db.prepare('DELETE FROM bookings WHERE id = ?').run(existing.id);
+        if (existing.status === 'booked') {
+          // Promote earliest waitlisted member if any
+          const nextWait = db.prepare(`
+            SELECT b.id, u.name FROM bookings b JOIN users u ON u.id = b.user_id
+            WHERE b.class_id = ? AND b.status = 'waitlist'
+            ORDER BY b.id ASC LIMIT 1
+          `).get(classId);
+          if (nextWait) {
+            db.prepare("UPDATE bookings SET status = 'booked' WHERE id = ?").run(nextWait.id);
+            promotedName = nextWait.name;
+          } else {
+            db.prepare('UPDATE classes SET booked_count = MAX(0, booked_count - 1) WHERE id = ?').run(classId);
+          }
+          action = 'cancelled';
+        } else {
+          action = 'unwaitlisted';
+        }
       } else if (cls.booked_count >= cls.capacity) {
         db.prepare("INSERT INTO bookings (user_id, class_id, status) VALUES (?, ?, 'waitlist')").run(user.id, classId);
         action = 'waitlisted';
@@ -280,7 +357,7 @@ async function handleApi(req, res, urlObj) {
         action = 'booked';
       }
       db.exec('COMMIT');
-      return sendJson(res, 200, { ok: true, action });
+      return sendJson(res, 200, { ok: true, action, promotedName });
     } catch {
       try { db.exec('ROLLBACK'); } catch {}
       return sendJson(res, 500, { error: '预约操作失败，请重试' });
@@ -295,7 +372,7 @@ async function handleApi(req, res, urlObj) {
     const col = { bench: 'bench_kg', squat: 'squat_kg', deadlift: 'deadlift_kg' }[body.lift];
     if (!col) return sendJson(res, 400, { error: '无效动作' });
     let nextVal;
-    if (typeof body.value === 'number' && body.value > 0 && body.value <= 500) {
+    if (typeof body.value === 'number' && !Number.isNaN(body.value) && body.value >= 20 && body.value <= 500) {
       nextVal = Math.round(body.value * 2) / 2;
     } else {
       const delta = Number(body.delta ?? 2.5);
@@ -303,6 +380,42 @@ async function handleApi(req, res, urlObj) {
     }
     db.prepare(`UPDATE users SET ${col} = ? WHERE id = ?`).run(nextVal, user.id);
     return sendJson(res, 200, { ok: true, user: sanitizeUser(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id)) });
+  }
+
+  // 7b. Member Workout Volume Check-in Log
+  if (method === 'POST' && pathname === '/api/workouts') {
+    const user = getEffectiveUser(req);
+    if (!user) return sendJson(res, 401, { error: '请先登录' });
+    const body = await readJsonBody(req);
+    const muscleKey = ['chest', 'lats', 'quads', 'shoulders', 'core'].includes(body.muscleKey) ? body.muscleKey : 'chest';
+    const exercise = String(body.exercise || '').trim().slice(0, 40);
+    const weightKg = Number(body.weightKg || 0);
+    const reps = Math.max(1, Math.min(200, Math.round(Number(body.reps || 0))));
+    const sets = Math.max(1, Math.min(30, Math.round(Number(body.sets || 0))));
+    if (!exercise || weightKg <= 0 || weightKg > 600) {
+      return sendJson(res, 400, { error: '请填写动作名称及有效重量（1–600 kg）' });
+    }
+    const volumeKg = Math.round(weightKg * reps * sets);
+    const today = getBeijingDateStr();
+    const hadToday = db.prepare(`
+      SELECT COUNT(*) AS c FROM workout_logs
+      WHERE user_id = ? AND substr(created_at, 1, 10) = ?
+    `).get(user.id, today).c > 0;
+
+    db.prepare(`
+      INSERT INTO workout_logs (user_id, muscle_key, exercise, weight_kg, reps, sets, volume_kg)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(user.id, muscleKey, exercise, weightKg, reps, sets, volumeKg);
+
+    db.prepare(`
+      UPDATE users
+      SET weekly_volume = weekly_volume + ?,
+          streak_days = streak_days + ?
+      WHERE id = ?
+    `).run(volumeKg, hadToday ? 0 : 1, user.id);
+
+    const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+    return sendJson(res, 201, { ok: true, volumeKg, user: sanitizeUser(updated) });
   }
 
   // 8. Submit Trial Lead
@@ -336,22 +449,25 @@ async function handleApi(req, res, urlObj) {
       const plans = db.prepare('SELECT * FROM plans ORDER BY sort_order ASC, id ASC').all();
       const classes = db.prepare('SELECT * FROM classes ORDER BY day_offset ASC, time_range ASC').all();
       const leads = db.prepare('SELECT * FROM leads ORDER BY id DESC LIMIT 100').all();
-      const transactions = db.prepare('SELECT * FROM transactions ORDER BY id DESC LIMIT 100').all();
+      const transactions = db.prepare('SELECT * FROM transactions ORDER BY id DESC LIMIT 120').all();
       const checkins = db.prepare('SELECT * FROM checkins ORDER BY id DESC LIMIT 80').all();
+      const ptLogs = db.prepare('SELECT * FROM pt_logs ORDER BY id DESC LIMIT 60').all();
 
-      // Attach booking rosters to each class
       const rosterStmt = db.prepare(`
         SELECT b.id AS bookingId, b.status, u.id AS userId, u.name, u.member_no AS memberNo, u.phone
         FROM bookings b JOIN users u ON u.id = b.user_id
         WHERE b.class_id = ?
-        ORDER BY b.id ASC
+        ORDER BY CASE b.status WHEN 'checked_in' THEN 0 WHEN 'booked' THEN 1 ELSE 2 END, b.id ASC
       `);
-      const classesWithRoster = classes.map((c) => ({
-        ...c,
-        roster: rosterStmt.all(c.id),
-      }));
+      const classesWithRoster = classes.map((c) => {
+        const roster = rosterStmt.all(c.id);
+        return {
+          ...c,
+          roster,
+          waitlistCount: roster.filter((r) => r.status === 'waitlist').length,
+        };
+      });
 
-      // Finance & KPI summaries
       const monthRevenue = db.prepare(`
         SELECT COALESCE(SUM(amount), 0) AS total FROM transactions
         WHERE substr(created_at, 1, 7) = substr(datetime('now', '+8 hours'), 1, 7)
@@ -365,8 +481,18 @@ async function handleApi(req, res, urlObj) {
         SELECT COUNT(*) AS c FROM checkins
         WHERE substr(created_at, 1, 10) = substr(datetime('now', '+8 hours'), 1, 10)
       `).get().c;
+      const todayPtDeducted = db.prepare(`
+        SELECT COUNT(*) AS c FROM pt_logs
+        WHERE substr(created_at, 1, 10) = substr(datetime('now', '+8 hours'), 1, 10)
+      `).get().c;
 
-      // 7-day check-in trend
+      const payBreakdown = db.prepare(`
+        SELECT pay_method AS method, COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count
+        FROM transactions
+        GROUP BY pay_method
+        ORDER BY total DESC
+      `).all();
+
       const trend = [];
       for (let i = 6; i >= 0; i--) {
         const dayRow = db.prepare(`
@@ -379,6 +505,9 @@ async function handleApi(req, res, urlObj) {
       }
 
       const expiringCount = members.filter((m) => m.status === 'active' && m.daysLeft > 0 && m.daysLeft <= 15).length;
+      const totalPtRemaining = members.reduce((sum, m) => sum + Number(m.ptSessions || 0), 0);
+      let dbSizeKb = 0;
+      try { dbSizeKb = Math.round(fs.statSync(DB_PATH).size / 1024); } catch {}
 
       return sendJson(res, 200, {
         admin: sanitizeUser(admin),
@@ -391,15 +520,24 @@ async function handleApi(req, res, urlObj) {
         leads,
         transactions,
         checkins,
+        ptLogs,
         stats: {
           monthRevenue,
           todayRevenue,
           totalRevenue,
           todayCheckins,
+          todayPtDeducted,
+          totalPtRemaining,
           expiringCount,
           activeMembers: members.filter((m) => m.status === 'active' && m.daysLeft > 0).length,
           newLeads: leads.filter((l) => l.status === 'new').length,
+          payBreakdown,
           trend,
+        },
+        system: {
+          version: 'WT·OS 3.0',
+          lastTickDate: store.last_tick_date || getBeijingDateStr(),
+          dbSizeKb,
         },
       });
     }
@@ -465,6 +603,81 @@ async function handleApi(req, res, urlObj) {
         `).run(info.lastInsertRowid, name, memberNo, planName, paidAmount, payMethod, admin.name);
       }
       return sendJson(res, 201, { ok: true, id: info.lastInsertRowid, memberNo });
+    }
+
+    // Member 360° Detail Profile (PT logs, body metrics, checkins, workouts, transactions)
+    const memberDetail = pathname.match(/^\/api\/admin\/members\/(\d+)\/detail$/);
+    if (method === 'GET' && memberDetail) {
+      const id = Number(memberDetail[1]);
+      const member = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'member'").get(id);
+      if (!member) return sendJson(res, 404, { error: '会员不存在' });
+      return sendJson(res, 200, {
+        member: sanitizeUser(member),
+        ptLogs: db.prepare('SELECT * FROM pt_logs WHERE user_id = ? ORDER BY id DESC LIMIT 30').all(id),
+        metrics: db.prepare('SELECT * FROM body_metrics WHERE user_id = ? ORDER BY measured_at DESC, id DESC LIMIT 20').all(id),
+        checkins: db.prepare('SELECT * FROM checkins WHERE user_id = ? OR member_no = ? ORDER BY id DESC LIMIT 20').all(id, member.member_no),
+        workouts: db.prepare('SELECT * FROM workout_logs WHERE user_id = ? ORDER BY id DESC LIMIT 20').all(id),
+        transactions: db.prepare('SELECT * FROM transactions WHERE user_id = ? OR member_no = ? ORDER BY id DESC LIMIT 20').all(id, member.member_no),
+      });
+    }
+
+    // Deduct 1 PT Session with Coach & Training Note (Atomic)
+    const memberPtDeduct = pathname.match(/^\/api\/admin\/members\/(\d+)\/pt-deduct$/);
+    if (method === 'POST' && memberPtDeduct) {
+      const id = Number(memberPtDeduct[1]);
+      const body = await readJsonBody(req);
+      const count = Math.max(1, Math.min(5, Math.round(Number(body.count || 1))));
+      const coachName = String(body.coachName || '陈野 · 力量主教练').trim().slice(0, 60);
+      const note = String(body.note || '').trim().slice(0, 160);
+
+      try {
+        db.exec('BEGIN IMMEDIATE');
+        const member = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'member'").get(id);
+        if (!member) {
+          db.exec('ROLLBACK');
+          return sendJson(res, 404, { error: '会员不存在' });
+        }
+        if (member.pt_sessions < count) {
+          db.exec('ROLLBACK');
+          return sendJson(res, 400, { error: `${member.name} 当前剩余私教仅 ${member.pt_sessions} 节，无法扣减 ${count} 节` });
+        }
+        const remainingAfter = member.pt_sessions - count;
+        db.prepare('UPDATE users SET pt_sessions = ? WHERE id = ?').run(remainingAfter, id);
+        db.prepare(`
+          INSERT INTO pt_logs (user_id, member_no, member_name, coach_name, sessions_delta, remaining_after, note, operator)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(member.id, member.member_no, member.name, coachName, -count, remainingAfter, note, admin.name);
+        db.exec('COMMIT');
+        return sendJson(res, 200, { ok: true, remainingAfter });
+      } catch {
+        try { db.exec('ROLLBACK'); } catch {}
+        return sendJson(res, 500, { error: '私教消课失败，请重试' });
+      }
+    }
+
+    // Record Body Composition Metric
+    const memberMetrics = pathname.match(/^\/api\/admin\/members\/(\d+)\/metrics$/);
+    if (method === 'POST' && memberMetrics) {
+      const id = Number(memberMetrics[1]);
+      const member = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'member'").get(id);
+      if (!member) return sendJson(res, 404, { error: '会员不存在' });
+      const body = await readJsonBody(req);
+      const weightKg = Number(body.weightKg);
+      const bodyFatPct = Number(body.bodyFatPct);
+      const muscleKg = Number(body.muscleKg);
+      const measuredAt = /^\d{4}-\d{2}-\d{2}$/.test(String(body.measuredAt || ''))
+        ? String(body.measuredAt)
+        : getBeijingDateStr();
+      const note = String(body.note || '').trim().slice(0, 160);
+
+      if (!(weightKg > 25 && weightKg < 260) || !(bodyFatPct >= 3 && bodyFatPct <= 60) || !(muscleKg >= 10 && muscleKg <= 120)) {
+        return sendJson(res, 400, { error: '请填写合理的体重、体脂率(%)与骨骼肌(kg)数值' });
+      }
+      db.prepare(`
+        INSERT INTO body_metrics (user_id, weight_kg, body_fat_pct, muscle_kg, note, measured_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(id, Number(weightKg.toFixed(1)), Number(bodyFatPct.toFixed(1)), Number(muscleKg.toFixed(1)), note, measuredAt);
+      return sendJson(res, 201, { ok: true });
     }
 
     // Update Member Profile / Status (Pause/Resume/Notes/Password reset)
@@ -559,7 +772,7 @@ async function handleApi(req, res, urlObj) {
       });
     }
 
-    // Classes: Create / Delete / Check-in / Booking status
+    // Classes: Create / Edit / Delete / Check-in / Booking status
     if (method === 'POST' && pathname === '/api/admin/classes') {
       const body = await readJsonBody(req);
       const title = String(body.title || '').trim();
@@ -571,6 +784,14 @@ async function handleApi(req, res, urlObj) {
       const dayLabel = ['今天', '明天', '后天'][dayOffset];
       const capacity = Math.max(1, Math.min(40, Number(body.capacity || 8)));
       if (!title) return sendJson(res, 400, { error: '请填写课程名称' });
+
+      if (body.id) {
+        db.prepare(`
+          UPDATE classes SET day_offset = ?, day_label = ?, time_range = ?, title = ?, category = ?, coach = ?, room = ?, capacity = ?
+          WHERE id = ?
+        `).run(dayOffset, dayLabel, timeRange, title, category, coach, room, capacity, Number(body.id));
+        return sendJson(res, 200, { ok: true });
+      }
       db.prepare(`
         INSERT INTO classes (day_offset, day_label, time_range, title, category, coach, room, capacity)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -637,7 +858,7 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, { ok: true });
     }
 
-    // Manual Revenue Entry (Drinks/Day Pass/PT/Merch)
+    // Manual Revenue Entry & Void Delete
     if (method === 'POST' && pathname === '/api/admin/transactions') {
       const body = await readJsonBody(req);
       const memberName = String(body.memberName || '散客').trim();
@@ -651,6 +872,12 @@ async function handleApi(req, res, urlObj) {
         VALUES (?, 'MANUAL', ?, ?, ?, ?, ?)
       `).run(memberName, itemName, amount, payMethod, admin.name, note);
       return sendJson(res, 201, { ok: true });
+    }
+
+    const txDel = pathname.match(/^\/api\/admin\/transactions\/(\d+)$/);
+    if (method === 'DELETE' && txDel) {
+      db.prepare('DELETE FROM transactions WHERE id = ?').run(Number(txDel[1]));
+      return sendJson(res, 200, { ok: true });
     }
 
     // Leads Status & 1-Click Convert to Member
@@ -681,14 +908,19 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, { ok: true, memberNo: member.member_no });
     }
 
-    // Coaches CRUD
+    // Coaches CRUD (Create / Edit / Delete)
     if (method === 'POST' && pathname === '/api/admin/coaches') {
       const body = await readJsonBody(req);
       const name = String(body.name || '').trim();
       const title = String(body.title || '认证教练').trim();
-      const specialty = String(body.specialty || '').trim();
-      const phone = String(body.phone || '').trim();
+      const specialty = String(body.specialty || '').trim().slice(0, 120);
+      const phone = String(body.phone || '').trim().slice(0, 20);
       if (!name) return sendJson(res, 400, { error: '请填写教练姓名' });
+      if (body.id) {
+        db.prepare('UPDATE coaches SET name = ?, title = ?, specialty = ?, phone = ? WHERE id = ?')
+          .run(name, title, specialty, phone, Number(body.id));
+        return sendJson(res, 200, { ok: true });
+      }
       db.prepare('INSERT INTO coaches (name, title, specialty, phone) VALUES (?, ?, ?, ?)').run(name, title, specialty, phone);
       return sendJson(res, 201, { ok: true });
     }
@@ -746,10 +978,11 @@ async function handleApi(req, res, urlObj) {
       return res.end('\uFEFF' + lines.join('\r\n'));
     }
 
-    // Download SQLite Database Backup
+    // Download Complete JSON Snapshot Backup
     if (method === 'GET' && pathname === '/api/admin/backup.json') {
       const snapshot = {
         exportedAt: new Date().toISOString(),
+        version: '3.0',
         store: db.prepare('SELECT * FROM store_status').all(),
         zones: db.prepare('SELECT * FROM equipment_zones').all(),
         coaches: db.prepare('SELECT * FROM coaches').all(),
@@ -760,6 +993,9 @@ async function handleApi(req, res, urlObj) {
         leads: db.prepare('SELECT * FROM leads').all(),
         transactions: db.prepare('SELECT * FROM transactions').all(),
         checkins: db.prepare('SELECT * FROM checkins').all(),
+        ptLogs: db.prepare('SELECT * FROM pt_logs').all(),
+        bodyMetrics: db.prepare('SELECT * FROM body_metrics').all(),
+        workoutLogs: db.prepare('SELECT * FROM workout_logs').all(),
       };
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -803,9 +1039,6 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`WT·顽铁 服务已启动：http://${HOST}:${PORT}`);
-  console.log(`  - 手机 H5 会员端：http://localhost:${PORT}/`);
-  console.log(`  - 品牌官网：      http://localhost:${PORT}/site`);
-  console.log(`  - 店长运营后台：  http://localhost:${PORT}/admin`);
-  console.log(`  - 数据库路径：    ${DB_PATH}`);
+  console.log(`[WT·顽铁] Server v3.0 listening on http://${HOST}:${PORT}`);
+  console.log(`[WT·顽铁] SQLite DB: ${DB_PATH}`);
 });

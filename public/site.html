@@ -10,7 +10,7 @@
       position: relative;
       background: #070709;
       color: #ffffff;
-      min-height: 520px;
+      min-height: 540px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
@@ -29,7 +29,7 @@
     .site-hero-scrim {
       position: absolute;
       inset: 0;
-      background: linear-gradient(95deg, rgba(7,7,9,0.94) 0%, rgba(7,7,9,0.62) 50%, rgba(7,7,9,0.18) 100%);
+      background: linear-gradient(95deg, rgba(7,7,9,0.95) 0%, rgba(7,7,9,0.64) 52%, rgba(7,7,9,0.20) 100%);
     }
     .site-nav {
       padding: 10px 20px;
@@ -45,20 +45,33 @@
       grid-template-columns: 1.3fr 0.9fr;
       gap: 28px;
       align-items: end;
-      margin-top: 56px;
+      margin-top: 52px;
     }
     .site-cards-2 {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 20px;
     }
-    .site-cards-3 {
+    .site-cards-auto {
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(248px, 1fr));
       gap: 18px;
     }
+    .coach-avatar {
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      background: #0d0d10;
+      color: #ffffff;
+      font-weight: 900;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
     @media (max-width: 820px) {
-      .site-grid-hero, .site-cards-2, .site-cards-3 { grid-template-columns: 1fr; }
+      .site-grid-hero, .site-cards-2 { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -75,8 +88,10 @@
           <span class="bold text-base">WT·顽铁</span>
           <span class="mono white-subtle text-xs">24H IRON SPACE</span>
         </div>
-        <div class="row-gap text-xs white-muted" style="gap:20px;">
+        <div class="row-gap text-xs white-muted" style="gap:18px;flex-wrap:wrap;">
           <a href="#space">旗舰空间</a>
+          <a href="#schedule">近期排课</a>
+          <a href="#coaches">教练团队</a>
           <a href="#plans">透明会籍</a>
           <a href="/">手机会员端</a>
           <a href="/admin">店长后台</a>
@@ -93,26 +108,29 @@
           <p class="white-muted" style="max-width:520px; margin:0;">
             暗调建筑光影铁馆遇上苹果瓷白磨砂交互体验。全套纯黑竞赛级力量器械，扫码 3 秒入馆，实时查肌群器械空位，0 推销打扰。
           </p>
-          <div class="row-gap" style="flex-wrap:wrap; padding-top:6px;">
+          <div id="siteNoticePill" class="pill glass-dark text-xs white-muted" style="width:fit-content;">0 现场推销 · 扫码 3 秒入馆</div>
+          <div class="row-gap" style="flex-wrap:wrap; padding-top:4px;">
             <button type="button" id="heroTrialBtn" class="btn btn-white" style="padding:12px 24px;">领取 ¥39 首日体验通行</button>
             <a href="/" class="btn glass-dark" style="padding:12px 24px;">打开手机会员端 →</a>
           </div>
         </div>
 
         <!-- Live Telemetry from Backend -->
-        <div class="glass-dark r-3xl" style="padding:20px;">
-          <div class="row text-xs" style="margin-bottom:14px;">
+        <div class="glass-dark r-3xl stack-sm" style="padding:20px;">
+          <div class="row text-xs">
             <span class="mono white-subtle">REALTIME TELEMETRY</span>
             <span class="row-gap"><span class="pulse-dot"></span><span id="liveCrowdText" class="tnum">加载中…</span></span>
           </div>
-          <div id="liveRackRow" class="grid-3" style="text-align:center;"></div>
+          <div id="liveRackRow" class="grid-3" style="text-align:center;padding-top:6px;"></div>
+          <div id="siteAddressBar" class="text-xs white-subtle" style="border-top:1px solid rgba(255,255,255,0.12);padding-top:10px;margin-top:4px;"></div>
         </div>
       </div>
     </div>
   </header>
 
   <!-- LOWER APPLE PORCELAIN WHITE GLASS BODY -->
-  <main class="container" style="padding-top:36px; padding-bottom:64px;">
+  <main class="container" style="padding-top:36px; padding-bottom:68px;">
+    <!-- Flagship Space -->
     <section id="space" class="site-cards-2">
       <div class="class-photo-card" style="height:290px;">
         <img src="/assets/wt-athlete-strength.jpg" alt="WT·顽铁 力量小班训练" />
@@ -133,26 +151,51 @@
             <div class="mono text-xs white-subtle">COMPETITION SPEC</div>
             <div class="text-base bold" style="margin-top:2px;">Hammer &amp; Eleiko 纯黑竞赛铁区</div>
           </div>
-          <span class="pill glass-dark">24H 开放</span>
+          <span id="spaceHoursBadge" class="pill glass-dark">24H 开放</span>
         </div>
       </div>
     </section>
 
-    <section id="plans" style="margin-top:42px;">
+    <!-- Live Upcoming Schedule -->
+    <section id="schedule" style="margin-top:44px;">
+      <div class="row" style="margin-bottom:16px; flex-wrap:wrap;">
+        <div>
+          <div class="mono text-xs subtle">LIVE SCHEDULE</div>
+          <h2 class="text-xl bold" style="margin:4px 0 0;">近期小班与 1v1 档期（与店长排课实时同步）</h2>
+        </div>
+        <a href="/" class="btn btn-outline btn-sm">进入手机端直接约课 →</a>
+      </div>
+      <div id="siteScheduleGrid" class="site-cards-auto"></div>
+    </section>
+
+    <!-- Live Coaching Team -->
+    <section id="coaches" style="margin-top:44px;">
+      <div class="row" style="margin-bottom:16px; flex-wrap:wrap;">
+        <div>
+          <div class="mono text-xs subtle">COACHING TEAM</div>
+          <h2 class="text-xl bold" style="margin:4px 0 0;">只用训练结果说话的认证教练团队</h2>
+        </div>
+        <span class="text-xs muted">全员持证 · 透明消课记录 · 拒绝话术推销</span>
+      </div>
+      <div id="siteCoachesGrid" class="site-cards-auto"></div>
+    </section>
+
+    <!-- All Enabled Plans -->
+    <section id="plans" style="margin-top:44px;">
       <div class="row" style="margin-bottom:18px; flex-wrap:wrap;">
         <div>
           <div class="mono text-xs subtle">TRANSPARENT MEMBERSHIP</div>
-          <h2 class="text-xl bold" style="margin:4px 0 0;">明码标价，克制而透明的会籍方案</h2>
+          <h2 class="text-xl bold" style="margin:4px 0 0;">明码标价，克制而透明的会籍与私教方案</h2>
         </div>
-        <span class="text-xs muted">全线 0 现场推销 · 支持随时请假停卡</span>
+        <span class="text-xs muted">全线 0 现场推销 · 支持随时请假停卡冻结天数</span>
       </div>
-      <div id="sitePlansGrid" class="site-cards-3"></div>
+      <div id="sitePlansGrid" class="site-cards-auto"></div>
     </section>
   </main>
 
-  <footer style="border-top:1px solid rgba(13,13,16,0.08); padding:24px 0;">
+  <footer style="border-top:1px solid rgba(13,13,16,0.08); padding:26px 0;">
     <div class="container row text-xs subtle" style="flex-wrap:wrap;">
-      <span>© 2026 WT·顽铁 24H 极简力量空间</span>
+      <span id="siteFooterInfo">© 2026 WT·顽铁 24H 极简力量空间</span>
       <div class="row-gap" style="gap:16px;">
         <a href="/">手机会员端</a>
         <a href="/admin">店长管理台</a>
@@ -196,6 +239,15 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
+    function esc(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
     const dlg = document.getElementById('siteDialog');
     if (!('closedBy' in HTMLDialogElement.prototype)) {
       const outside = (e, d) => { const r = d.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
@@ -244,25 +296,55 @@
     (async () => {
       const res = await fetch('/api/overview');
       const data = await res.json();
-      document.getElementById('siteStoreLine').textContent = `/// ${data.store.name} · 24H`;
-      document.getElementById('liveCrowdText').textContent = `${data.store.currentPeople}/${data.store.maxCapacity} ${data.store.crowdLevel}`;
+      const store = data.store;
+
+      document.getElementById('siteStoreLine').textContent = `/// ${store.name} · ${store.hours || '24H'}`;
+      document.getElementById('liveCrowdText').textContent = `${store.currentPeople}/${store.maxCapacity} ${store.crowdLevel}`;
+      document.getElementById('siteNoticePill').textContent = store.notice || '0 现场推销 · 扫码 3 秒入馆';
+      document.getElementById('siteAddressBar').textContent = `${store.address} · ${store.hours || '24H 全天候开放'}`;
+      document.getElementById('spaceHoursBadge').textContent = store.hours || '24H 开放';
+      document.getElementById('siteFooterInfo').textContent = `© 2026 ${store.name} · ${store.address}`;
 
       document.getElementById('liveRackRow').innerHTML = data.zones.slice(0, 3).map((z, i) => `
         <div style="${i === 1 ? 'border-left:1px solid rgba(255,255,255,0.14);border-right:1px solid rgba(255,255,255,0.14);' : ''}">
-          <div class="nike-type text-xl black tnum">${z.freeCount}/${z.totalCount}</div>
-          <div class="text-xs white-subtle">${z.labelZh}区空闲</div>
+          <div class="nike-type text-xl black tnum">${esc(z.freeCount)}/${esc(z.totalCount)}</div>
+          <div class="text-xs white-subtle">${esc(z.labelZh)}区空闲</div>
         </div>
       `).join('');
 
-      document.getElementById('sitePlansGrid').innerHTML = data.plans.slice(0, 3).map((p) => `
+      document.getElementById('siteScheduleGrid').innerHTML = data.classes.slice(0, 4).map((c) => `
+        <article class="glass-light r-2xl stack-sm" style="padding:18px;">
+          <div class="row">
+            <span class="mono text-xs bold">${esc(c.dayLabel)} ${esc(c.timeRange)}</span>
+            <span class="mono text-xs subtle">${c.leftCount === 0 ? '已满可候补' : `余 ${esc(c.leftCount)}/${esc(c.capacity)}`}</span>
+          </div>
+          <div class="text-base bold">${esc(c.title)}</div>
+          <div class="text-xs muted">${esc(c.coach)} · ${esc(c.room)}</div>
+        </article>
+      `).join('');
+
+      document.getElementById('siteCoachesGrid').innerHTML = (data.coaches || []).map((co) => `
+        <article class="glass-light r-2xl" style="padding:18px;display:flex;align-items:flex-start;gap:14px;">
+          <div class="coach-avatar">${esc(co.name.slice(0, 1))}</div>
+          <div class="stack-sm" style="min-width:0;">
+            <div>
+              <div class="text-base bold">${esc(co.name)}</div>
+              <div class="mono text-xs subtle">${esc(co.title)}</div>
+            </div>
+            <div class="text-xs muted">${esc(co.specialty || '力量训练与体态指导')}</div>
+          </div>
+        </article>
+      `).join('');
+
+      document.getElementById('sitePlansGrid').innerHTML = data.plans.map((p) => `
         <article class="${p.featured ? 'card-black' : 'glass-light'} r-3xl" style="padding:22px;display:flex;flex-direction:column;justify-content:space-between;gap:16px;">
           <div>
-            <div class="mono text-xs ${p.featured ? 'white-subtle' : 'subtle'}">${p.tag}${p.featured ? ' · 主推' : ''}</div>
-            <div class="text-lg bold" style="margin-top:4px;">${p.name}</div>
-            <div class="nike-type text-3xl black tnum" style="margin-top:8px;">¥${Number(p.price).toLocaleString('zh-CN')} <span class="text-xs ${p.featured ? 'white-muted' : 'muted'}" style="font-family:var(--font-sans);font-weight:500;">${p.unit}</span></div>
-            <p class="text-xs ${p.featured ? 'white-muted' : 'muted'}" style="margin-top:10px;">${p.description}</p>
+            <div class="mono text-xs ${p.featured ? 'white-subtle' : 'subtle'}">${esc(p.tag)}${p.featured ? ' · 主推' : ''}</div>
+            <div class="text-lg bold" style="margin-top:4px;">${esc(p.name)}</div>
+            <div class="nike-type text-3xl black tnum" style="margin-top:8px;">¥${Number(p.price).toLocaleString('zh-CN')} <span class="text-xs ${p.featured ? 'white-muted' : 'muted'}" style="font-family:var(--font-sans);font-weight:500;">${esc(p.unit)}</span></div>
+            <p class="text-xs ${p.featured ? 'white-muted' : 'muted'}" style="margin-top:10px;">${esc(p.description)}</p>
           </div>
-          <button type="button" class="btn btn-block ${p.featured ? 'btn-white' : 'btn-dark'}" data-site-plan="${p.name} ¥${p.price}">立即预约 / 办理</button>
+          <button type="button" class="btn btn-block ${p.featured ? 'btn-white' : 'btn-dark'}" data-site-plan="${esc(p.name)} ¥${esc(p.price)}">立即预约 / 办理</button>
         </article>
       `).join('');
 

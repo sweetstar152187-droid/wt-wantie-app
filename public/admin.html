@@ -108,6 +108,10 @@
       backdrop-filter: blur(22px) saturate(180%);
       -webkit-backdrop-filter: blur(22px) saturate(180%);
       border-bottom: 1px solid rgba(13, 13, 16, 0.07);
+    }
+    .os-topbar-inner {
+      max-width: 1280px;
+      margin: 0 auto;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -116,8 +120,9 @@
     }
     .os-content {
       padding: 24px 28px 60px;
-      max-width: 1260px;
+      max-width: 1280px;
       width: 100%;
+      margin: 0 auto;
     }
 
     .kpi-grid {
@@ -165,6 +170,24 @@
       background: #0d0d10;
     }
 
+    /* Payment method breakdown bars */
+    .pay-row {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .pay-track {
+      height: 7px;
+      border-radius: 999px;
+      background: rgba(13, 13, 16, 0.08);
+      overflow: hidden;
+    }
+    .pay-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: #0d0d10;
+    }
+
     /* Status Badges */
     .tag {
       display: inline-flex;
@@ -180,7 +203,7 @@
     .tag-danger { background: rgba(225, 29, 72, 0.13); color: #be123c; }
     .tag-dark { background: #0d0d10; color: #ffffff; }
 
-    /* Filter Chips */
+    /* Filter Chips & Modal Tabs */
     .chip-row {
       display: flex;
       flex-wrap: wrap;
@@ -201,6 +224,35 @@
       color: #ffffff;
       border-color: #0d0d10;
     }
+    .modal-tab-row {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      padding: 4px;
+      border-radius: 14px;
+      margin-bottom: 12px;
+    }
+    .modal-tab {
+      border: none;
+      border-radius: 10px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 700;
+      background: transparent;
+      color: rgba(255, 255, 255, 0.65);
+    }
+    .modal-tab.active {
+      background: #ffffff;
+      color: #0d0d10;
+    }
+    .modal-scroll {
+      max-height: 74dvh;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+
+    .mobile-only { display: none; }
 
     /* Responsive Mobile Drawer / Top Nav */
     @media (max-width: 960px) {
@@ -219,6 +271,7 @@
       .os-nav::-webkit-scrollbar { display: none; }
       .os-nav-btn { width: auto; white-space: nowrap; padding: 8px 12px; }
       .os-sidebar-foot { display: none; }
+      .mobile-only { display: inline-flex; }
       .os-topbar { padding: 12px 16px; }
       .os-content { padding: 18px 16px 48px; }
       .kpi-grid, .split-2, .split-12 { grid-template-columns: 1fr; }
@@ -229,7 +282,7 @@
   <div id="adminApp"></div>
 
   <!-- Native Reusable Admin Modal -->
-  <dialog id="adminDialog" closedby="any" aria-labelledby="adminDialogTitle" style="max-width:480px;">
+  <dialog id="adminDialog" closedby="any" aria-labelledby="adminDialogTitle" style="max-width:540px;">
     <div class="modal-card">
       <div class="modal-content stack">
         <div class="row">
@@ -239,7 +292,7 @@
           </form>
         </div>
         <h1 id="adminDialogTitle" class="text-lg bold" style="margin:0;"></h1>
-        <div id="adminDialogBody"></div>
+        <div id="adminDialogBody" class="modal-scroll"></div>
       </div>
     </div>
   </dialog>
