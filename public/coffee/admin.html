@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>云边咖啡 · 吧台接单与门店管理后台</title>
+  <link rel="stylesheet" href="admin.css" />
+</head>
+<body>
+  <!-- 登录屏 -->
+  <div id="loginGate" class="login-gate">
+    <div class="login-card">
+      <img src="assets/logo-cloud.jpg" alt="云边咖啡" class="login-logo" />
+      <h1>云边咖啡 · 吧台控制台</h1>
+      <p class="login-sub">独立咖啡数据库（与健身房业务完全隔离）</p>
+      <div class="form-row">
+        <label>主理人账号</label>
+        <input id="loginAccount" class="input" value="coffee_admin" placeholder="coffee_admin" />
+      </div>
+      <div class="form-row">
+        <label>登录密码</label>
+        <input id="loginPassword" class="input" type="password" value="yb2026" placeholder="默认密码 yb2026" />
+      </div>
+      <button id="btnLogin" class="btn-primary full" type="button">进入云边吧台系统</button>
+      <p id="loginErr" class="err-msg hidden"></p>
+      <div class="login-links">
+        <a id="linkCustomerPreview" href="./">← 打开顾客扫码点单端预览</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主工作台 -->
+  <div id="adminShell" class="admin-shell hidden">
+    <aside class="sidebar">
+      <div class="side-brand">
+        <img src="assets/logo-cloud.jpg" alt="云边咖啡" />
+        <div>
+          <strong id="sideStoreName">云边咖啡</strong>
+          <span>BARISTA · OS</span>
+        </div>
+      </div>
+
+      <nav class="side-nav">
+        <button class="side-link active" data-sec="kds" type="button">
+          <span>☕ 吧台接单看板</span>
+          <span id="navBadgePending" class="nav-pill hidden">0</span>
+        </button>
+        <button class="side-link" data-sec="orders" type="button"><span>🧾 订单与财务</span></button>
+        <button class="side-link" data-sec="products" type="button"><span>🍰 菜单商品管理</span></button>
+        <button class="side-link" data-sec="tables" type="button"><span>📱 桌码与台卡生成</span></button>
+        <button class="side-link" data-sec="marketing" type="button"><span>🎁 满减与优惠券</span></button>
+        <button class="side-link" data-sec="settings" type="button"><span>💳 门店与微信支付</span></button>
+      </nav>
+
+      <div class="side-foot">
+        <div class="sound-toggle">
+          <label><input id="chkSound" type="checkbox" checked /> 新单提示音</label>
+          <button id="btnTestBell" class="btn-ghost-xs" type="button">试听</button>
+        </div>
+        <a id="sideCustomerLink" class="side-preview-btn" href="./" target="_blank">打开顾客点单端 ↗</a>
+        <button id="btnAdminLogout" class="side-logout" type="button">退出登录</button>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <div>
+          <h2 id="pageTitle">吧台实时接单看板</h2>
+          <p id="pageSub" class="topbar-sub">每 5 秒自动同步最新扫码订单 · 数据存于独立 coffee.sqlite</p>
+        </div>
+        <div class="topbar-right">
+          <span id="wxModeChip" class="status-chip demo">微信支付：演示模式</span>
+          <button id="btnRefreshAll" class="btn-outline" type="button">↻ 立即刷新</button>
+        </div>
+      </header>
+
+      <!-- KPI 概览条 -->
+      <section class="kpi-grid">
+        <div class="kpi-card">
+          <span>今日实收营业额</span>
+          <strong id="kpiTodayRev">¥0.00</strong>
+          <small id="kpiMonthRev">本月 ¥0.00</small>
+        </div>
+        <div class="kpi-card">
+          <span>今日出杯量</span>
+          <strong id="kpiTodayCups">0 杯</strong>
+          <small id="kpiTodayOrders">今日共 0 单</small>
+        </div>
+        <div class="kpi-card highlight">
+          <span>待制作 / 制作中</span>
+          <strong id="kpiBusyCount">0 单</strong>
+          <small id="kpiReadyCount">0 单待取餐</small>
+        </div>
+        <div class="kpi-card">
+          <span>咖啡独立会员</span>
+          <strong id="kpiMembers">0 人</strong>
+          <small id="kpiDbInfo">coffee.sqlite</small>
+        </div>
+      </section>
+
+      <!-- SECTION 1: 吧台 KDS 接单看板 -->
+      <section id="sec-kds" class="panel-section active">
+        <div class="kds-columns">
+          <div class="kds-col">
+            <div class="kds-col-head paid">
+              <strong>🔔 待接单 / 待制作</strong>
+              <span id="kdsCountPaid">0</span>
+            </div>
+            <div id="kdsListPaid" class="kds-list"></div>
+          </div>
+          <div class="kds-col">
+            <div class="kds-col-head making">
+              <strong>☕ 正在萃取制作</strong>
+              <span id="kdsCountMaking">0</span>
+            </div>
+            <div id="kdsListMaking" class="kds-list"></div>
+          </div>
+          <div class="kds-col">
+            <div class="kds-col-head ready">
+              <strong>✨ 已出杯 · 待取餐/上桌</strong>
+              <span id="kdsCountReady">0</span>
+            </div>
+            <div id="kdsListReady" class="kds-list"></div>
+          </div>
+        </div>
+
+        <div id="kdsUnpaidWrap" class="card-box hidden" style="margin-top:16px;">
+          <div class="card-head">
+            <h3>💰 待前台确认收款订单</h3>
+            <span class="muted">顾客选择了「前台收款码付款」或尚未完成微信支付</span>
+          </div>
+          <div id="kdsListUnpaid" class="unpaid-grid"></div>
+        </div>
+      </section>
+
+      <!-- SECTION 2: 全部订单与营收报表 -->
+      <section id="sec-orders" class="panel-section">
+        <div class="two-col-charts">
+          <div class="card-box">
+            <div class="card-head">
+              <h3>近 7 日营业额趋势</h3>
+              <div class="btn-group">
+                <a id="btnExportOrdersCsv" class="btn-outline sm" href="api/admin/export/orders.csv">导出订单 CSV</a>
+                <a id="btnExportBackupJson" class="btn-outline sm" href="api/admin/backup.json">数据备份 JSON</a>
+              </div>
+            </div>
+            <div id="trendChart" class="trend-bars"></div>
+          </div>
+          <div class="card-box">
+            <div class="card-head"><h3>热销饮品排行 TOP 6</h3></div>
+            <div id="topProductsList" class="top-list"></div>
+          </div>
+        </div>
+
+        <div class="card-box" style="margin-top:16px;">
+          <div class="card-head">
+            <h3>全部订单流水</h3>
+            <input id="orderSearch" class="input sm" style="width:240px;" placeholder="搜索取餐号 / 桌号 / 订单号..." />
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>取餐号 / 桌号</th>
+                  <th>商品明细</th>
+                  <th>金额与渠道</th>
+                  <th>状态</th>
+                  <th>下单时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="ordersTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 3: 菜单商品管理 -->
+      <section id="sec-products" class="panel-section">
+        <div class="card-box">
+          <div class="card-head">
+            <h3>饮品与轻食菜单管理</h3>
+            <button id="btnAddProduct" class="btn-primary sm" type="button">+ 新增商品</button>
+          </div>
+          <div id="adminProductsGrid" class="admin-prod-grid"></div>
+        </div>
+      </section>
+
+      <!-- SECTION 4: 扫码桌贴与台卡生成器 -->
+      <section id="sec-tables" class="panel-section">
+        <div class="tables-layout">
+          <div class="card-box">
+            <div class="card-head">
+              <h3>门店桌号与扫码入口管理</h3>
+              <button id="btnAddTable" class="btn-primary sm" type="button">+ 新增桌号</button>
+            </div>
+            <div class="form-row">
+              <label>扫码点单公网域名（可改为正式备案域名，如 https://coffee.yourdomain.com）</label>
+              <input id="qrBaseUrlInput" class="input" />
+            </div>
+            <div id="tablesCardList" class="tables-grid"></div>
+          </div>
+
+          <div class="card-box qr-preview-panel">
+            <div class="card-head">
+              <h3 id="qrPreviewTitle">桌面点单立牌预览</h3>
+              <button id="btnDownloadPlacard" class="btn-primary sm" type="button">⬇ 下载高清打印立牌 PNG</button>
+            </div>
+            <p id="qrPreviewUrl" class="qr-url-box"></p>
+            <div class="placard-stage">
+              <canvas id="placardCanvas" width="720" height="980"></canvas>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 5: 满减活动与优惠券 -->
+      <section id="sec-marketing" class="panel-section">
+        <div class="two-col">
+          <div class="card-box">
+            <div class="card-head"><h3>首页活动与新品横幅配置</h3></div>
+            <div class="form-row"><label>活动主标题（如：消费满 50 送 10）</label><input id="mktPromoTitle" class="input" /></div>
+            <div class="form-row"><label>活动副标题</label><input id="mktPromoSub" class="input" /></div>
+            <div class="form-grid-2">
+              <div class="form-row"><label>满减门槛（元，0为关闭）</label><input id="mktThreshold" class="input" type="number" /></div>
+              <div class="form-row"><label>立减金额（元）</label><input id="mktDiscount" class="input" type="number" /></div>
+            </div>
+            <hr class="sep" />
+            <div class="form-row"><label>新品横幅大标题</label><input id="mktNewTitle" class="input" /></div>
+            <div class="form-grid-2">
+              <div class="form-row"><label>主推新品名</label><input id="mktNewItem" class="input" /></div>
+              <div class="form-row"><label>点击跳转商品</label><select id="mktNewProdId" class="input"></select></div>
+            </div>
+            <div class="form-row"><label>新品宣传文案</label><input id="mktNewDesc" class="input" /></div>
+            <button id="btnSaveMarketing" class="btn-primary" type="button">保存营销配置</button>
+          </div>
+
+          <div class="card-box">
+            <div class="card-head">
+              <h3>优惠券管理</h3>
+              <button id="btnAddCoupon" class="btn-primary sm" type="button">+ 新增优惠券</button>
+            </div>
+            <div id="adminCouponsList"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 6: 门店配置与正式微信支付对接中心 -->
+      <section id="sec-settings" class="panel-section">
+        <div class="two-col">
+          <div class="card-box">
+            <div class="card-head"><h3>门店基础信息（随时替换顾客真实品牌）</h3></div>
+            <div class="form-grid-2">
+              <div class="form-row"><label>咖啡馆名称</label><input id="stName" class="input" /></div>
+              <div class="form-row"><label>英文名</label><input id="stEngName" class="input" /></div>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-row"><label>首页主标语</label><input id="stSlogan" class="input" /></div>
+              <div class="form-row"><label>菜单页标语</label><input id="stSubSlogan" class="input" /></div>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-row"><label>个人中心诗句</label><input id="stProfileQuote" class="input" /></div>
+              <div class="form-row"><label>底部等待文案</label><input id="stFooterQuote" class="input" /></div>
+            </div>
+            <div class="form-row"><label>门店地址</label><input id="stAddress" class="input" /></div>
+            <div class="form-grid-2">
+              <div class="form-row"><label>营业时间</label><input id="stHours" class="input" /></div>
+              <div class="form-row"><label>取餐号前缀（如 A / C）</label><input id="stPickupPrefix" class="input" /></div>
+            </div>
+            <div class="form-row"><label>门店公告</label><input id="stNotice" class="input" /></div>
+            <button id="btnSaveStore" class="btn-primary" type="button">保存门店基础信息</button>
+
+            <hr class="sep" />
+            <h4 style="margin:0 0 10px;">修改主理人后台密码</h4>
+            <div class="form-grid-2">
+              <div class="form-row"><label>原密码</label><input id="pwOld" class="input" type="password" /></div>
+              <div class="form-row"><label>新密码（至少6位）</label><input id="pwNew" class="input" type="password" /></div>
+            </div>
+            <button id="btnChangePw" class="btn-outline" type="button">更新后台密码</button>
+          </div>
+
+          <div class="card-box">
+            <div class="card-head">
+              <h3>💳 正式微信支付 API v3 对接中心</h3>
+              <span id="wxLiveBadge" class="status-chip demo">待配置</span>
+            </div>
+            <p class="muted" style="font-size:13px;line-height:1.6;margin-top:0;">
+              后端已内置完整的<strong>微信支付 API v3</strong>（微信内 JSAPI 支付、外部浏览器 H5 支付、AES-256-GCM 异步回调验签与解密、主动查单、原路退款）。只需在 Sealos / 服务器环境变量填入以下商户凭证，保存重启后即自动生效。
+            </p>
+            <div class="form-row">
+              <label>支付通道模式</label>
+              <select id="stWxPayMode" class="input">
+                <option value="auto">自动切换（填好商户环境变量自动走真微信支付，否则走演示收银台）</option>
+                <option value="mock">强制演示模式（仅用于试运营与客户演示）</option>
+                <option value="live">强制正式微信支付（禁止演示确认）</option>
+              </select>
+            </div>
+            <button id="btnSavePayMode" class="btn-primary sm" type="button" style="margin-bottom:14px;">保存支付模式</button>
+
+            <div class="notify-box">
+              <span>支付异步回调地址（填至微信支付商户平台）：</span>
+              <code id="wxNotifyUrlText"></code>
+            </div>
+
+            <div id="wxChecksList" class="wx-checks-list"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 通用弹窗（新增/编辑商品、优惠券、桌号） -->
+  <div id="modalBackdrop" class="modal-backdrop hidden"></div>
+  <div id="modalBox" class="modal-box hidden">
+    <div class="modal-head">
+      <h3 id="modalTitle">编辑</h3>
+      <button id="btnCloseModal" class="modal-close" type="button">✕</button>
+    </div>
+    <div id="modalBody" class="modal-body"></div>
+  </div>
+
+  <div id="adminToast" class="admin-toast hidden"></div>
+
+  <script src="qrcode.js"></script>
+  <script src="admin.js"></script>
+</body>
+</html>

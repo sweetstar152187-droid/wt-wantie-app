@@ -1,0 +1,9 @@
+{
+  "name": "云边咖啡 · 扫码点单",
+  "short_name": "云边咖啡",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#FAF5EC",
+  "theme_color": "#9A5B2C",
+  "description": "云边咖啡独立扫码点单小程序 H5 —— 一杯咖啡，触及云端"
+}

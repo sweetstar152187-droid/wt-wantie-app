@@ -11,6 +11,25 @@ const {
   generateDynamicPass,
   verifyDynamicPass,
 } = require('./auth');
+const { handleCoffeeRequest } = require('./coffee/router');
+const { COFFEE_DB_PATH } = require('./coffee/db');
+
+const COFFEE_HOSTS = new Set(
+  String(process.env.COFFEE_HOSTS || process.env.COFFEE_HOST || '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean)
+);
+
+function isCoffeeHost(req) {
+  if (!COFFEE_HOSTS.size) return false;
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase()
+    .replace(/:\d+$/, '');
+  return COFFEE_HOSTS.has(rawHost);
+}
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -1015,6 +1034,15 @@ const server = http.createServer(async (req, res) => {
     const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const pathname = urlObj.pathname;
 
+    // 独立咖啡域名自动分流（支持 Sealos 绑定独立域名 coffee.xxx.com）
+    if (isCoffeeHost(req)) {
+      return await handleCoffeeRequest(req, res, urlObj, { isDedicatedHost: true });
+    }
+    // 同域名子路径隔离分流（/coffee、/coffee/admin、/coffee/api/*）
+    if (pathname === '/coffee' || pathname.startsWith('/coffee/')) {
+      return await handleCoffeeRequest(req, res, urlObj, { isDedicatedHost: false });
+    }
+
     if (pathname.startsWith('/api/')) {
       return await handleApi(req, res, urlObj);
     }
@@ -1041,4 +1069,5 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   console.log(`[WT·顽铁] Server v3.0 listening on http://${HOST}:${PORT}`);
   console.log(`[WT·顽铁] SQLite DB: ${DB_PATH}`);
+  console.log(`[云边咖啡] Independent module mounted at /coffee & /coffee/admin (DB: ${COFFEE_DB_PATH})`);
 });
