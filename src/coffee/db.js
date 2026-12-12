@@ -17,13 +17,13 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS coffee_store (
     id INTEGER PRIMARY KEY CHECK (id = 1),
-    name TEXT NOT NULL DEFAULT '云边咖啡',
-    english_name TEXT NOT NULL DEFAULT 'YUNBIAN COFFEE',
+    name TEXT NOT NULL DEFAULT 'WT·顽铁 coffee',
+    english_name TEXT NOT NULL DEFAULT 'WT · WANTIE COFFEE',
     slogan TEXT NOT NULL DEFAULT '一杯咖啡，触及云端',
     sub_slogan TEXT NOT NULL DEFAULT '一杯咖啡，遇见更好的自己',
     profile_quote TEXT NOT NULL DEFAULT '一杯咖啡，让生活多一点诗意',
     footer_quote TEXT NOT NULL DEFAULT '好的咖啡 值得等待',
-    address TEXT NOT NULL DEFAULT '云边慢生活街区 18 号一楼转角',
+    address TEXT NOT NULL DEFAULT 'WT·顽铁力量空间 1F 咖啡吧台',
     hours TEXT NOT NULL DEFAULT '08:00 - 21:30',
     phone TEXT NOT NULL DEFAULT '400-820-6688',
     notice TEXT NOT NULL DEFAULT '扫码点单免排队 · 现磨现萃约 3–5 分钟出杯',
@@ -334,9 +334,9 @@ function seedCoffeeIfEmpty() {
         address, hours, phone, notice, promo_title, promo_subtitle, promo_threshold, promo_discount,
         new_banner_title, new_banner_item, new_banner_desc, pickup_prefix, last_order_date, daily_seq, wx_pay_mode
       ) VALUES (
-        1, '云边咖啡', 'YUNBIAN COFFEE', '一杯咖啡，触及云端', '一杯咖啡，遇见更好的自己',
+        1, 'WT·顽铁 coffee', 'WT · WANTIE COFFEE', '一杯咖啡，触及云端', '一杯咖啡，遇见更好的自己',
         '一杯咖啡，让生活多一点诗意', '好的咖啡 值得等待',
-        '云边慢生活街区 18 号一楼转角', '08:00 - 21:30', '400-820-6688',
+        'WT·顽铁力量空间 1F 咖啡吧台', '08:00 - 21:30', '400-820-6688',
         '扫码点单免排队 · 现磨现萃约 3–5 分钟出杯',
         '消费满 50 送 10', '成为会员 享更多专属福利', 50, 10,
         '新品上市', '桂花拿铁', '花香与咖啡的美妙邂逅',
@@ -441,8 +441,8 @@ function seedCoffeeIfEmpty() {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     ins.run(
-      'YB-0001', 'coffee_admin', '云边主理人', '用心做好每一杯云边咖啡',
-      '/coffee/assets/logo-cloud.jpg', hashPassword(adminPass), 'admin', '主理人', 9999, 0
+      'YB-0001', 'coffee_admin', 'WT·顽铁 coffee 主理人', '用心做好每一杯 WT·顽铁 coffee',
+      '/coffee/assets/logo-wt-icon.png', hashPassword(adminPass), 'admin', '主理人', 9999, 0
     );
     ins.run(
       'YB-1001', '13800138888', '咖啡小爱', '品味生活，从一杯好咖啡开始 ☕',
@@ -534,6 +534,19 @@ function seedCoffeeIfEmpty() {
       `).run(generateOrderNo(), demoUser.id, JSON.stringify(items2));
     }
   }
+  // 安全幂等迁移：若线上已有库仍使用旧示范品牌名，自动升级为 WT·顽铁 coffee
+  db.prepare(`
+    UPDATE coffee_store
+    SET name = 'WT·顽铁 coffee',
+        english_name = 'WT · WANTIE COFFEE',
+        address = CASE WHEN address = '云边慢生活街区 18 号一楼转角' THEN 'WT·顽铁力量空间 1F 咖啡吧台' ELSE address END
+    WHERE id = 1 AND name = '云边咖啡'
+  `).run();
+  db.prepare(`
+    UPDATE coffee_users
+    SET avatar = '/coffee/assets/logo-wt-icon.png'
+    WHERE avatar = '/coffee/assets/logo-cloud.jpg'
+  `).run();
 }
 
 seedCoffeeIfEmpty();

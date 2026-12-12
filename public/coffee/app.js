@@ -163,7 +163,7 @@
 
       renderAll();
     } catch (err) {
-      if (!silent) showToast(err.message || '加载云边咖啡失败');
+      if (!silent) showToast(err.message || '加载门店菜单失败');
     }
   }
 
@@ -575,7 +575,7 @@
       } else if (tempMode === 'pickup') {
         box.innerHTML = `
           <div class="sheet-card" style="font-size:13px;line-height:1.6;color:var(--ink-secondary);">
-            <strong>${esc(state.store?.name || '云边咖啡')}</strong><br/>
+            <strong>${esc(state.store?.name || 'WT·顽铁 coffee')}</strong><br/>
             📍 ${esc(state.store?.address || '')}<br/>
             🕒 营业时间：${esc(state.store?.hours || '08:00 - 21:30')}<br/>
             下单后系统立即生成取餐码，吧台出杯后手机实时提示取餐。
@@ -647,7 +647,7 @@
             </div>
           ` : checkoutMode === 'pickup' ? `
             <div style="font-size:13px;color:var(--ink-secondary);line-height:1.5;">
-              <strong>自提门店：${esc(state.store?.name || '云边咖啡')}</strong><br/>
+              <strong>自提门店：${esc(state.store?.name || 'WT·顽铁 coffee')}</strong><br/>
               📍 ${esc(state.store?.address || '')} · 支付后立即出取餐码
             </div>
           ` : `
@@ -847,7 +847,7 @@
       <div class="wx-cashier-box">
         <span class="wx-cashier-brand">✓ 微信支付收银台</span>
         <div class="wx-cashier-amount">¥${fmtMoney(order.payAmount)}</div>
-        <div class="wx-cashier-meta">收款商户：${esc(state.store?.name || '云边咖啡')} · 取餐号 ${esc(order.pickupCode)}</div>
+        <div class="wx-cashier-meta">收款商户：${esc(state.store?.name || 'WT·顽铁 coffee')} · 取餐号 ${esc(order.pickupCode)}</div>
         <div class="wx-demo-note">
           <strong>当前为扫码点单演示模式：</strong><br/>
           ${esc(hint || '已在后端内置完整微信支付 API v3（JSAPI + H5 + 回调验签 + 原路退款）。填入顾客的微信公众号 AppID 与微信支付商户号后即可零改动切换真实收款。')}

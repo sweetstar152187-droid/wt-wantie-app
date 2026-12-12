@@ -443,6 +443,17 @@
     renderPlacardCanvas();
   }
 
+  let placardLogoImg = null;
+  function ensurePlacardLogo(onReady) {
+    if (placardLogoImg && placardLogoImg.complete && placardLogoImg.naturalWidth > 0) return placardLogoImg;
+    if (!placardLogoImg) {
+      placardLogoImg = new Image();
+      placardLogoImg.onload = () => { if (onReady) onReady(); };
+      placardLogoImg.src = `${BASE}/assets/logo-wt-icon.png`;
+    }
+    return null;
+  }
+
   function renderPlacardCanvas() {
     const base = ($('qrBaseUrlInput').value || defaultCustomerBaseUrl()).replace(/\/+$/, '');
     const sel = state.selectedQrTarget;
@@ -458,8 +469,9 @@
     const ctx = canvas.getContext('2d');
     const W = canvas.width;
     const H = canvas.height;
-    const storeName = state.data?.store?.name || '云边咖啡';
+    const storeName = state.data?.store?.name || 'WT·顽铁 coffee';
     const slogan = state.data?.store?.slogan || '一杯咖啡，触及云端';
+    const logoImg = ensurePlacardLogo(() => renderPlacardCanvas());
 
     // 暖米宣纸背景
     const grad = ctx.createLinearGradient(0, 0, 0, H);
@@ -476,37 +488,41 @@
     ctx.lineWidth = 1.5;
     ctx.strokeRect(38, 38, W - 76, H - 76);
 
-    // 品牌名
-    ctx.fillStyle = '#4A2C1D';
+    // 顶部 WT·顽铁 coffee Logo 图形 + 店名
     ctx.textAlign = 'center';
-    ctx.font = 'bold 54px "Songti SC", "STSong", serif';
-    ctx.fillText(storeName, W / 2, 130);
+    if (logoImg) {
+      ctx.drawImage(logoImg, (W - 106) / 2, 56, 106, 106);
+    }
+
+    ctx.fillStyle = '#2C190F';
+    ctx.font = 'bold 46px "Songti SC", "STSong", serif';
+    ctx.fillText(storeName, W / 2, 208);
 
     ctx.fillStyle = '#8C6A52';
-    ctx.font = '24px "PingFang SC", sans-serif';
-    ctx.fillText(`— ${slogan} —`, W / 2, 174);
+    ctx.font = '21px "PingFang SC", sans-serif';
+    ctx.fillText(`— ${slogan} —`, W / 2, 244);
 
     // 桌号/自提徽章
     ctx.fillStyle = '#9D5A2A';
     const pillW = 300;
-    const pillH = 62;
+    const pillH = 56;
     const pillX = (W - pillW) / 2;
-    const pillY = 212;
+    const pillY = 266;
     ctx.beginPath();
-    ctx.roundRect(pillX, pillY, pillW, pillH, 31);
+    ctx.roundRect(pillX, pillY, pillW, pillH, 28);
     ctx.fill();
 
     ctx.fillStyle = '#FFFDF9';
-    ctx.font = 'bold 30px "PingFang SC", sans-serif';
-    ctx.fillText(sel.type === 'table' ? `堂食 · ${sel.tableNo} 桌` : '微信扫码 · 免排队自提', W / 2, pillY + 42);
+    ctx.font = 'bold 28px "PingFang SC", sans-serif';
+    ctx.fillText(sel.type === 'table' ? `堂食 · ${sel.tableNo} 桌` : '微信扫码 · 免排队自提', W / 2, pillY + 38);
 
     // 白色二维码底卡
-    const qrSize = 420;
+    const qrSize = 390;
     const qrX = (W - qrSize) / 2;
-    const qrY = 310;
+    const qrY = 358;
     ctx.fillStyle = '#FFFDF9';
     ctx.beginPath();
-    ctx.roundRect(qrX - 24, qrY - 24, qrSize + 48, qrSize + 48, 24);
+    ctx.roundRect(qrX - 22, qrY - 22, qrSize + 44, qrSize + 44, 24);
     ctx.fill();
     ctx.strokeStyle = 'rgba(157, 90, 42, 0.22)';
     ctx.lineWidth = 2;
@@ -517,23 +533,23 @@
     window.YunbianQR.drawQRToCanvas(tmpCanvas, targetUrl, {
       size: qrSize,
       quiet: 3,
-      fg: '#3B2316',
+      fg: '#2C190F',
       bg: '#FFFDF9',
     });
     ctx.drawImage(tmpCanvas, qrX, qrY, qrSize, qrSize);
 
     // 底部提示文案
     ctx.fillStyle = '#4A2C1D';
-    ctx.font = 'bold 32px "PingFang SC", sans-serif';
-    ctx.fillText('微信扫一扫 · 自助点单', W / 2, 825);
+    ctx.font = 'bold 31px "PingFang SC", sans-serif';
+    ctx.fillText('微信扫一扫 · 自助点单', W / 2, 836);
 
     ctx.fillStyle = '#8C6A52';
-    ctx.font = '22px "PingFang SC", sans-serif';
-    ctx.fillText(sel.type === 'table' ? '下单后现磨现萃，为您送至本桌' : '支持微信支付 · 手机实时查看取餐号', W / 2, 872);
+    ctx.font = '21px "PingFang SC", sans-serif';
+    ctx.fillText(sel.type === 'table' ? '下单后现磨现萃，为您送至本桌' : '支持微信支付 · 手机实时查看取餐号', W / 2, 878);
 
     ctx.fillStyle = '#B08F76';
     ctx.font = '18px "PingFang SC", sans-serif';
-    ctx.fillText(state.data?.store?.hours || '08:00 - 21:30', W / 2, 918);
+    ctx.fillText(state.data?.store?.hours || '08:00 - 21:30', W / 2, 920);
   }
 
   // ==================== 营销活动与优惠券 ====================
@@ -662,7 +678,8 @@
     $('btnDownloadPlacard').onclick = () => {
       const link = document.createElement('a');
       const sel = state.selectedQrTarget;
-      link.download = sel.type === 'table' ? `云边咖啡-${sel.tableNo}桌扫码立牌.png` : '云边咖啡-前台自提扫码立牌.png';
+      const brand = (state.data?.store?.name || 'WT-顽铁coffee').replace(/\s+/g, '');
+      link.download = sel.type === 'table' ? `${brand}-${sel.tableNo}桌扫码立牌.png` : `${brand}-前台自提扫码立牌.png`;
       link.href = $('placardCanvas').toDataURL('image/png');
       link.click();
       showToast('已导出高清打印立牌 PNG');

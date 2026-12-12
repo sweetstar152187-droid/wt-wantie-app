@@ -46,10 +46,10 @@ html, body {
 }
 
 .login-logo {
-  width: 68px;
-  height: 68px;
-  border-radius: 50%;
-  mix-blend-mode: multiply;
+  width: 156px;
+  height: auto;
+  object-fit: contain;
+  margin-bottom: 4px;
 }
 
 .login-card h1 {
@@ -108,11 +108,10 @@ html, body {
 }
 
 .side-brand img {
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  background: #FAF5EC;
-  padding: 2px;
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  flex-shrink: 0;
 }
 
 .side-brand strong {

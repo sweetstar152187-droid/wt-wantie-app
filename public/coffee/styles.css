@@ -97,25 +97,23 @@ button, input, textarea, select {
 }
 
 .brand-logo {
-  width: 52px;
-  height: 52px;
-  border-radius: 50%;
-  object-fit: cover;
-  mix-blend-mode: multiply;
+  width: 54px;
+  height: 54px;
+  object-fit: contain;
   flex-shrink: 0;
 }
 
 .brand-logo.sm {
-  width: 42px;
-  height: 42px;
+  width: 44px;
+  height: 44px;
 }
 
 .brand-title {
   margin: 0;
   font-family: var(--font-serif);
-  font-size: 25px;
+  font-size: 22px;
   font-weight: 700;
-  letter-spacing: 2px;
+  letter-spacing: 1px;
   color: var(--ink-primary);
   line-height: 1.15;
 }
@@ -209,10 +207,10 @@ button, input, textarea, select {
 
 .hero-store {
   font-family: var(--font-serif);
-  font-size: 24px;
+  font-size: 21px;
   font-weight: 700;
   color: var(--ink-primary);
-  letter-spacing: 1.5px;
+  letter-spacing: 0.8px;
 }
 
 .hero-heart {
@@ -927,19 +925,17 @@ button, input, textarea, select {
 }
 
 .profile-logo {
-  width: 58px;
-  height: 58px;
-  object-fit: cover;
-  border-radius: 50%;
-  mix-blend-mode: multiply;
+  width: 68px;
+  height: 68px;
+  object-fit: contain;
 }
 
 .profile-brand-title {
   margin: 4px 0 2px;
   font-family: var(--font-serif);
-  font-size: 28px;
+  font-size: 24px;
   font-weight: 700;
-  letter-spacing: 3px;
+  letter-spacing: 1.2px;
   color: var(--ink-primary);
 }
 
@@ -1335,10 +1331,9 @@ button, input, textarea, select {
 }
 
 .detail-brand-mini img {
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  mix-blend-mode: multiply;
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
 }
 
 .detail-brand-mini strong {

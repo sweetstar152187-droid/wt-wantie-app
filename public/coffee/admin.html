@@ -3,16 +3,16 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>云边咖啡 · 吧台接单与门店管理后台</title>
-  <link rel="stylesheet" href="admin.css" />
+  <title>WT·顽铁 coffee · 吧台接单与门店管理后台</title>
+  <link rel="stylesheet" href="admin.css?v=2" />
 </head>
 <body>
   <!-- 登录屏 -->
   <div id="loginGate" class="login-gate">
     <div class="login-card">
-      <img src="assets/logo-cloud.jpg" alt="云边咖啡" class="login-logo" />
-      <h1>云边咖啡 · 吧台控制台</h1>
-      <p class="login-sub">独立咖啡数据库（与健身房业务完全隔离）</p>
+      <img src="assets/logo-wt-full.png" alt="WT·顽铁 coffee" class="login-logo" />
+      <h1>吧台控制台</h1>
+      <p class="login-sub">WT·顽铁 coffee 独立数据库（与健身房业务完全隔离）</p>
       <div class="form-row">
         <label>主理人账号</label>
         <input id="loginAccount" class="input" value="coffee_admin" placeholder="coffee_admin" />
@@ -21,7 +21,7 @@
         <label>登录密码</label>
         <input id="loginPassword" class="input" type="password" value="yb2026" placeholder="默认密码 yb2026" />
       </div>
-      <button id="btnLogin" class="btn-primary full" type="button">进入云边吧台系统</button>
+      <button id="btnLogin" class="btn-primary full" type="button">进入吧台管理系统</button>
       <p id="loginErr" class="err-msg hidden"></p>
       <div class="login-links">
         <a id="linkCustomerPreview" href="./">← 打开顾客扫码点单端预览</a>
@@ -33,9 +33,9 @@
   <div id="adminShell" class="admin-shell hidden">
     <aside class="sidebar">
       <div class="side-brand">
-        <img src="assets/logo-cloud.jpg" alt="云边咖啡" />
+        <img src="assets/logo-wt-icon-light.png" alt="WT·顽铁 coffee" />
         <div>
-          <strong id="sideStoreName">云边咖啡</strong>
+          <strong id="sideStoreName">WT·顽铁 coffee</strong>
           <span>BARISTA · OS</span>
         </div>
       </div>
@@ -322,6 +322,6 @@
   <div id="adminToast" class="admin-toast hidden"></div>
 
   <script src="qrcode.js"></script>
-  <script src="admin.js"></script>
+  <script src="admin.js?v=2"></script>
 </body>
 </html>
