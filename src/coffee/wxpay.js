@@ -22,6 +22,8 @@ function getConfig() {
   return {
     appId: String(process.env.WX_APPID || '').trim(),
     appSecret: String(process.env.WX_APPSECRET || '').trim(),
+    miniAppId: String(process.env.WX_MINI_APPID || 'wx81b27cf06a001fff').trim(),
+    miniAppSecret: String(process.env.WX_MINI_APPSECRET || '').trim(),
     mchId: String(process.env.WX_MCHID || '').trim(),
     serialNo: String(process.env.WX_SERIAL_NO || '').trim(),
     privateKey: readPemFromEnv('WX_PRIVATE_KEY', 'WX_PRIVATE_KEY_PATH'),
@@ -34,9 +36,12 @@ function getConfig() {
 
 function getWechatPayStatus(storeMode = 'auto') {
   const cfg = getConfig();
+  const hasAppId = Boolean(cfg.appId || cfg.miniAppId);
   const checks = [
-    { key: 'WX_APPID', label: '公众号 / 服务号 AppID', ready: Boolean(cfg.appId), required: true },
-    { key: 'WX_APPSECRET', label: '公众号 AppSecret（微信内自动拿 OpenID）', ready: Boolean(cfg.appSecret), required: true },
+    { key: 'WX_MINI_APPID', label: '微信小程序 AppID（已默认绑定 WT顽铁coffee）', ready: Boolean(cfg.miniAppId), required: true },
+    { key: 'WX_MINI_APPSECRET', label: '微信小程序 AppSecret（wx.login 换 OpenID）', ready: Boolean(cfg.miniAppSecret), required: false },
+    { key: 'WX_APPID', label: '公众号/服务号 AppID（仅 H5 微信内支付需填）', ready: Boolean(cfg.appId), required: false },
+    { key: 'WX_APPSECRET', label: '公众号 AppSecret（仅 H5 网页授权需填）', ready: Boolean(cfg.appSecret), required: false },
     { key: 'WX_MCHID', label: '微信支付商户号 (MchID)', ready: Boolean(cfg.mchId), required: true },
     { key: 'WX_SERIAL_NO', label: '商户 API 证书序列号', ready: Boolean(cfg.serialNo), required: true },
     { key: 'WX_PRIVATE_KEY', label: '商户 API 私钥 (apiclient_key.pem)', ready: Boolean(cfg.privateKey), required: true },
@@ -45,7 +50,7 @@ function getWechatPayStatus(storeMode = 'auto') {
     { key: 'WX_NOTIFY_URL', label: '支付回调 HTTPS 域名（不填则自动推导）', ready: Boolean(cfg.notifyUrl), required: false },
   ];
   const coreReady = checks.filter((c) => c.required).every((c) => c.ready);
-  const canLive = Boolean(cfg.appId && cfg.mchId && cfg.serialNo && cfg.privateKey && cfg.apiV3Key.length === 32);
+  const canLive = Boolean(hasAppId && cfg.mchId && cfg.serialNo && cfg.privateKey && cfg.apiV3Key.length === 32);
   let effectiveMode = 'demo';
   if (storeMode === 'live' && canLive) {
     effectiveMode = 'live';
@@ -59,8 +64,9 @@ function getWechatPayStatus(storeMode = 'auto') {
     coreReady,
     canLive,
     hasOAuth: Boolean(cfg.appId && cfg.appSecret),
+    hasMiniLogin: Boolean(cfg.miniAppId && cfg.miniAppSecret),
     mchIdMasked: cfg.mchId ? `${cfg.mchId.slice(0, 3)}****${cfg.mchId.slice(-3)}` : '',
-    appIdMasked: cfg.appId ? `${cfg.appId.slice(0, 4)}****${cfg.appId.slice(-4)}` : '',
+    appIdMasked: (cfg.miniAppId || cfg.appId) ? `${(cfg.miniAppId || cfg.appId).slice(0, 4)}****${(cfg.miniAppId || cfg.appId).slice(-4)}` : '',
     checks,
   };
 }
@@ -124,14 +130,15 @@ async function wxRequest(method, urlPath, payload = null) {
   return json;
 }
 
-function buildJsapiPayParams(prepayId, cfg) {
+function buildJsapiPayParams(prepayId, cfg, overrideAppId = '') {
+  const appId = overrideAppId || cfg.appId || cfg.miniAppId;
   const timeStamp = String(Math.floor(Date.now() / 1000));
   const nonceStr = randomNonce(24);
   const pkg = `prepay_id=${prepayId}`;
-  const message = `${cfg.appId}\n${timeStamp}\n${nonceStr}\n${pkg}\n`;
+  const message = `${appId}\n${timeStamp}\n${nonceStr}\n${pkg}\n`;
   const paySign = rsaSha256Sign(message, cfg.privateKey);
   return {
-    appId: cfg.appId,
+    appId,
     timeStamp,
     nonceStr,
     package: pkg,
@@ -141,14 +148,15 @@ function buildJsapiPayParams(prepayId, cfg) {
 }
 
 /**
- * 微信内 JSAPI 统一下单（扫码点单首选）
+ * 微信内 JSAPI / 原生微信小程序统一下单
  */
-async function createJsapiOrder({ outTradeNo, description, amountFen, openid, notifyUrl, attach = '' }) {
+async function createJsapiOrder({ outTradeNo, description, amountFen, openid, notifyUrl, attach = '', useMiniApp = false }) {
   const cfg = getConfig();
+  const appId = useMiniApp ? (cfg.miniAppId || cfg.appId) : (cfg.appId || cfg.miniAppId);
   const payload = {
-    appid: cfg.appId,
+    appid: appId,
     mchid: cfg.mchId,
-    description: String(description || '云边咖啡饮品订单').slice(0, 120),
+    description: String(description || 'WT·顽铁 coffee 饮品订单').slice(0, 120),
     out_trade_no: outTradeNo,
     notify_url: cfg.notifyUrl || notifyUrl,
     attach: String(attach || '').slice(0, 120),
@@ -166,8 +174,25 @@ async function createJsapiOrder({ outTradeNo, description, amountFen, openid, no
   }
   return {
     prepayId: res.prepay_id,
-    jsapiParams: buildJsapiPayParams(res.prepay_id, cfg),
+    jsapiParams: buildJsapiPayParams(res.prepay_id, cfg, appId),
   };
+}
+
+/**
+ * 微信小程序 wx.login() code 换取 openid (jscode2session)
+ */
+async function exchangeMiniProgramCode(jsCode) {
+  const cfg = getConfig();
+  if (!cfg.miniAppId || !cfg.miniAppSecret) {
+    throw new Error('未配置 WX_MINI_APPID 或 WX_MINI_APPSECRET');
+  }
+  const url = `https://api.weixin.qq.com/sns/jscode2session?appid=${encodeURIComponent(cfg.miniAppId)}&secret=${encodeURIComponent(cfg.miniAppSecret)}&js_code=${encodeURIComponent(jsCode)}&grant_type=authorization_code`;
+  const resp = await fetch(url);
+  const data = await resp.json();
+  if (!data.openid) {
+    throw new Error(data.errmsg || '获取小程序 OpenID 失败');
+  }
+  return data;
 }
 
 /**
@@ -315,4 +340,5 @@ module.exports = {
   decryptNotifyResource,
   buildOAuthAuthorizeUrl,
   exchangeOAuthCode,
+  exchangeMiniProgramCode,
 };

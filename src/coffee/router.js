@@ -497,6 +497,36 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
     }
   }
 
+  // 6b. 微信小程序 wx.login() 静默登录（拿到真实 openid 建档；未填 AppSecret 前自动返回演示体验账号）
+  if (method === 'POST' && subPath === '/api/miniprogram/login') {
+    const body = await readJsonBody(req);
+    const code = String(body.code || '').trim();
+    const cfg = wxpay.getConfig();
+    if (code && cfg.miniAppId && cfg.miniAppSecret) {
+      try {
+        const session = await wxpay.exchangeMiniProgramCode(code);
+        const openid = session.openid;
+        let user = db.prepare('SELECT * FROM coffee_users WHERE openid = ?').get(openid);
+        if (!user) {
+          const memberNo = nextCoffeeMemberNo();
+          const info = db.prepare(`
+            INSERT INTO coffee_users (member_no, openid, nickname, bio, role, level_name, points, total_spent)
+            VALUES (?, ?, ?, '品味生活，从一杯好咖啡开始 ☕', 'member', '云端新客 Lv.1', 20, 0)
+          `).run(memberNo, openid, `顽铁咖友 ${memberNo.slice(-4)}`);
+          user = db.prepare('SELECT * FROM coffee_users WHERE id = ?').get(info.lastInsertRowid);
+        }
+        const token = signCoffeeToken({ uid: user.id, role: user.role });
+        return sendJson(res, 200, { ok: true, isDemo: false, token, user: sanitizeCoffeeUser(user) });
+      } catch (err) {
+        console.warn('[COFFEE-MINI-LOGIN-FALLBACK]', err.message);
+      }
+    }
+    const demo = db.prepare("SELECT * FROM coffee_users WHERE phone = '13800138888'").get();
+    if (!demo) return sendJson(res, 500, { error: '默认体验账号不存在' });
+    const token = signCoffeeToken({ uid: demo.id, role: demo.role });
+    return sendJson(res, 200, { ok: true, isDemo: true, token, user: sanitizeCoffeeUser(demo) });
+  }
+
   // 7. Toggle Favorite
   if (method === 'POST' && subPath === '/api/favorites/toggle') {
     const user = getEffectiveCoffeeUser(req);
@@ -700,15 +730,17 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
       const description = `${store.name}-${order.pickup_code}（共${order.item_count}件）`;
 
       try {
-        if (channel === 'wechat_jsapi') {
+        if (channel === 'wechat_jsapi' || channel === 'wechat_mini') {
+          const isMini = channel === 'wechat_mini';
           const openid = body.openid || user?.openid || '';
           if (!openid) {
             return sendJson(res, 200, {
               ok: false,
               mode: 'live',
-              needOAuth: true,
+              needOAuth: !isMini,
+              needMiniLogin: isMini,
               oauthUrl: `${basePrefix}/api/wechat/oauth`,
-              message: '微信内支付需先完成微信静默授权以获取 OpenID',
+              message: isMini ? '请先完成微信登录授权（配置 WX_MINI_APPSECRET）以获取 OpenID' : '微信内支付需先完成微信静默授权以获取 OpenID',
             });
           }
           const result = await wxpay.createJsapiOrder({
@@ -718,13 +750,14 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
             openid,
             notifyUrl,
             attach: `orderId:${order.id}`,
+            useMiniApp: isMini,
           });
-          db.prepare("UPDATE coffee_orders SET pay_channel = 'wechat_jsapi', wx_prepay_id = ? WHERE id = ?")
-            .run(result.prepayId, orderId);
+          db.prepare('UPDATE coffee_orders SET pay_channel = ?, wx_prepay_id = ? WHERE id = ?')
+            .run(isMini ? 'wechat_mini' : 'wechat_jsapi', result.prepayId, orderId);
           return sendJson(res, 200, {
             ok: true,
             mode: 'live',
-            channel: 'wechat_jsapi',
+            channel: isMini ? 'wechat_mini' : 'wechat_jsapi',
             jsapiParams: result.jsapiParams,
             orderNo: order.order_no,
           });
@@ -792,7 +825,7 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
     let order = db.prepare('SELECT * FROM coffee_orders WHERE id = ?').get(orderId);
     if (!order) return sendJson(res, 404, { error: '订单不存在' });
 
-    if (order.pay_status === 'unpaid' && (order.pay_channel === 'wechat_jsapi' || order.pay_channel === 'wechat_h5')) {
+    if (order.pay_status === 'unpaid' && (order.pay_channel === 'wechat_jsapi' || order.pay_channel === 'wechat_mini' || order.pay_channel === 'wechat_h5')) {
       const store = db.prepare('SELECT wx_pay_mode FROM coffee_store WHERE id = 1').get();
       if (wxpay.getWechatPayStatus(store.wx_pay_mode).effectiveMode === 'live') {
         try {
