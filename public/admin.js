@@ -114,8 +114,8 @@
             <button type="submit" class="btn btn-dark btn-block" style="margin-top:10px;">进入 WT·OS 控制台</button>
           </form>
           <div class="row text-xs subtle" style="margin-top:18px;">
-            <a href="/">← 返回手机会员端</a>
-            <a href="/site">查看品牌官网 →</a>
+            <a href="/">← 手机会员端</a>
+            <a href="/coffee/admin" style="color:#9A5220;font-weight:700;">☕ 切换咖啡吧台后台 →</a>
           </div>
         </div>
       </div>
@@ -1409,6 +1409,7 @@
           </div>
 
           <div class="os-sidebar-foot stack-sm" style="border-top:1px solid rgba(255,255,255,0.10);padding-top:14px;">
+            <a href="/coffee/admin" class="os-nav-btn" style="padding:9px 10px;background:rgba(181,106,52,0.22);color:#FBD7B8;font-weight:700;">☕ 切换咖啡吧台 KDS ↗</a>
             <a href="/" class="os-nav-btn" style="padding:8px 10px;">打开手机会员端 ↗</a>
             <a href="/site" class="os-nav-btn" style="padding:8px 10px;">打开品牌官网 ↗</a>
             <button type="button" id="logoutBtn" class="os-nav-btn" style="padding:8px 10px;color:#fda4af;">退出店长登录</button>
@@ -1423,6 +1424,7 @@
                 <h1 class="text-lg bold" style="margin:0;">${currentTitle}</h1>
               </div>
               <div class="row-gap" style="flex-wrap:wrap;">
+                <a href="/coffee/admin" class="btn btn-outline btn-sm" style="border-color:rgba(154,82,32,0.35);color:#9A5220;">☕ 咖啡吧台后台</a>
                 <a href="/" class="btn btn-soft btn-sm mobile-only">会员端</a>
                 <button type="button" id="mobileLogoutBtn" class="btn btn-soft btn-sm mobile-only" style="color:#be123c;">退出</button>
                 <button type="button" id="topAddMemBtn" class="btn btn-dark btn-sm">+ 新增会员</button>

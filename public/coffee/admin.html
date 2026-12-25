@@ -23,8 +23,9 @@
       </div>
       <button id="btnLogin" class="btn-primary full" type="button">进入吧台管理系统</button>
       <p id="loginErr" class="err-msg hidden"></p>
-      <div class="login-links">
-        <a id="linkCustomerPreview" href="./">← 打开顾客扫码点单端预览</a>
+      <div class="login-links" style="display:flex;justify-content:space-between;gap:12px;">
+        <a id="linkCustomerPreview" href="./">← 顾客扫码点单端</a>
+        <a href="/admin" style="color:#222;font-weight:700;">🏋️ 切换健身房后台 →</a>
       </div>
     </div>
   </div>
@@ -57,6 +58,7 @@
           <label><input id="chkSound" type="checkbox" checked /> 新单提示音</label>
           <button id="btnTestBell" class="btn-ghost-xs" type="button">试听</button>
         </div>
+        <a class="side-preview-btn" href="/admin" style="background:rgba(255,255,255,0.14);border-color:rgba(255,255,255,0.28);font-weight:700;">🏋️ 切换健身房后台 ↗</a>
         <a id="sideCustomerLink" class="side-preview-btn" href="./" target="_blank">打开顾客点单端 ↗</a>
         <button id="btnAdminLogout" class="side-logout" type="button">退出登录</button>
       </div>
@@ -69,6 +71,7 @@
           <p id="pageSub" class="topbar-sub">每 5 秒自动同步最新扫码订单 · 数据存于独立 coffee.sqlite</p>
         </div>
         <div class="topbar-right">
+          <a href="/admin" class="btn-outline" style="text-decoration:none;display:inline-flex;align-items:center;">🏋️ 健身房后台</a>
           <span id="wxModeChip" class="status-chip demo">微信支付：演示模式</span>
           <button id="btnRefreshAll" class="btn-outline" type="button">↻ 立即刷新</button>
         </div>
