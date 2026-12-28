@@ -86,6 +86,35 @@ function serveCoffeeStatic(res, filePath) {
   fs.createReadStream(safePath).pipe(res);
 }
 
+function getWxCloudOpenId(req) {
+  const raw = String(req.headers['x-wx-openid'] || '').trim();
+  return raw.length >= 8 ? raw : '';
+}
+
+function findOrCreateWechatCoffeeUser(openid) {
+  if (!openid) return null;
+  let user = db.prepare('SELECT * FROM coffee_users WHERE openid = ?').get(openid);
+  if (user) return user;
+  const memberNo = nextCoffeeMemberNo();
+  const info = db.prepare(`
+    INSERT INTO coffee_users (member_no, openid, nickname, bio, role, level_name, points, total_spent)
+    VALUES (?, ?, ?, '品味生活，从一杯好咖啡开始 ☕', 'member', '云端新客 Lv.1', 20, 0)
+  `).run(memberNo, openid, `顽铁咖友 ${memberNo.slice(-4)}`);
+  const userId = info.lastInsertRowid;
+  // 为新微信顾客自动发一张新人欢迎券
+  try {
+    const welcomeCoupon = db.prepare('SELECT * FROM coffee_coupons WHERE enabled = 1 ORDER BY min_spend ASC LIMIT 1').get();
+    if (welcomeCoupon) {
+      db.prepare(`
+        INSERT INTO coffee_user_coupons (user_id, coupon_id, title, min_spend, discount, status, expires_at)
+        VALUES (?, ?, ?, ?, ?, 'unused', ?)
+      `).run(userId, welcomeCoupon.id, welcomeCoupon.title, welcomeCoupon.min_spend, welcomeCoupon.discount, addDaysBeijing(welcomeCoupon.valid_days));
+      db.prepare('UPDATE coffee_coupons SET claimed_count = claimed_count + 1 WHERE id = ?').run(welcomeCoupon.id);
+    }
+  } catch (e) {}
+  return db.prepare('SELECT * FROM coffee_users WHERE id = ?').get(userId);
+}
+
 function getAuthCoffeeUser(req) {
   const header = req.headers.authorization || '';
   const match = header.match(/^Bearer\s+(.+)$/i);
@@ -98,6 +127,8 @@ function getAuthCoffeeUser(req) {
 function getEffectiveCoffeeUser(req) {
   const authed = getAuthCoffeeUser(req);
   if (authed) return authed;
+  const wxOpenid = getWxCloudOpenId(req);
+  if (wxOpenid) return findOrCreateWechatCoffeeUser(wxOpenid);
   return db.prepare("SELECT * FROM coffee_users WHERE phone = '13800138888'").get() || null;
 }
 
@@ -387,6 +418,8 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
       tables,
       scannedTable: matchedTable,
       user: safeUser,
+      coffeeRole: safeUser?.role || 'member',
+      isStaff: safeUser?.role === 'admin',
       isDemoGuest,
       wxPay: {
         effectiveMode: payStatus.effectiveMode,
@@ -497,26 +530,50 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
     }
   }
 
-  // 6b. 微信小程序 wx.login() 静默登录（拿到真实 openid 建档；未填 AppSecret 前自动返回演示体验账号）
+  // 6b. 微信小程序静默登录：优先读取微信云托管免密注入的真实 x-wx-openid（一人一档完全隔离），其次 jscode2session
   if (method === 'POST' && subPath === '/api/miniprogram/login') {
     const body = await readJsonBody(req);
+    // 如果当前已携带有效的咖啡员工/管理员 Token 且非强制重置，直接维持其员工/店长身份
+    const existingAuthed = getAuthCoffeeUser(req);
+    if (existingAuthed && existingAuthed.role === 'admin' && !body.forceCustomer) {
+      return sendJson(res, 200, {
+        ok: true,
+        isDemo: false,
+        isStaff: true,
+        coffeeRole: 'admin',
+        user: sanitizeCoffeeUser(existingAuthed),
+      });
+    }
+
+    const cloudOpenid = getWxCloudOpenId(req);
+    if (cloudOpenid) {
+      const user = findOrCreateWechatCoffeeUser(cloudOpenid);
+      const token = signCoffeeToken({ uid: user.id, role: user.role });
+      return sendJson(res, 200, {
+        ok: true,
+        isDemo: false,
+        isStaff: user.role === 'admin',
+        coffeeRole: user.role || 'member',
+        token,
+        user: sanitizeCoffeeUser(user),
+      });
+    }
+
     const code = String(body.code || '').trim();
     const cfg = wxpay.getConfig();
     if (code && cfg.miniAppId && cfg.miniAppSecret) {
       try {
         const session = await wxpay.exchangeMiniProgramCode(code);
-        const openid = session.openid;
-        let user = db.prepare('SELECT * FROM coffee_users WHERE openid = ?').get(openid);
-        if (!user) {
-          const memberNo = nextCoffeeMemberNo();
-          const info = db.prepare(`
-            INSERT INTO coffee_users (member_no, openid, nickname, bio, role, level_name, points, total_spent)
-            VALUES (?, ?, ?, '品味生活，从一杯好咖啡开始 ☕', 'member', '云端新客 Lv.1', 20, 0)
-          `).run(memberNo, openid, `顽铁咖友 ${memberNo.slice(-4)}`);
-          user = db.prepare('SELECT * FROM coffee_users WHERE id = ?').get(info.lastInsertRowid);
-        }
+        const user = findOrCreateWechatCoffeeUser(session.openid);
         const token = signCoffeeToken({ uid: user.id, role: user.role });
-        return sendJson(res, 200, { ok: true, isDemo: false, token, user: sanitizeCoffeeUser(user) });
+        return sendJson(res, 200, {
+          ok: true,
+          isDemo: false,
+          isStaff: user.role === 'admin',
+          coffeeRole: user.role || 'member',
+          token,
+          user: sanitizeCoffeeUser(user),
+        });
       } catch (err) {
         console.warn('[COFFEE-MINI-LOGIN-FALLBACK]', err.message);
       }
@@ -524,7 +581,14 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
     const demo = db.prepare("SELECT * FROM coffee_users WHERE phone = '13800138888'").get();
     if (!demo) return sendJson(res, 500, { error: '默认体验账号不存在' });
     const token = signCoffeeToken({ uid: demo.id, role: demo.role });
-    return sendJson(res, 200, { ok: true, isDemo: true, token, user: sanitizeCoffeeUser(demo) });
+    return sendJson(res, 200, {
+      ok: true,
+      isDemo: true,
+      isStaff: false,
+      coffeeRole: 'member',
+      token,
+      user: sanitizeCoffeeUser(demo),
+    });
   }
 
   // 7. Toggle Favorite

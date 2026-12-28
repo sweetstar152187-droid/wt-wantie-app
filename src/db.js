@@ -189,6 +189,8 @@ ensureColumn('store_status', 'notice', "TEXT NOT NULL DEFAULT '0 现场推销 ·
 ensureColumn('store_status', 'last_tick_date', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('users', 'status', "TEXT NOT NULL DEFAULT 'active'");
 ensureColumn('users', 'notes', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('users', 'wx_openid', 'TEXT');
+db.exec('CREATE INDEX IF NOT EXISTS idx_users_wx_openid ON users(wx_openid)');
 ensureColumn('plans', 'days_grant', 'INTEGER NOT NULL DEFAULT 30');
 ensureColumn('plans', 'pt_grant', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('plans', 'enabled', 'INTEGER NOT NULL DEFAULT 1');
@@ -402,6 +404,7 @@ function sanitizeUser(row) {
     squatKg: row.squat_kg,
     deadliftKg: row.deadlift_kg,
     sbdTotal: sbd,
+    hasWechatBound: Boolean(row.wx_openid),
     createdAt: row.created_at,
   };
 }

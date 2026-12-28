@@ -88,6 +88,17 @@ function readJsonBody(req) {
   });
 }
 
+function getWxCloudOpenId(req) {
+  const raw = String(req.headers['x-wx-openid'] || '').trim();
+  return raw.length >= 8 ? raw : '';
+}
+
+function isStrictAuth(req, urlObj) {
+  if (String(req.headers['x-strict-auth'] || '') === '1') return true;
+  if (urlObj && urlObj.searchParams.get('strictAuth') === '1') return true;
+  return Boolean(getWxCloudOpenId(req));
+}
+
 function getAuthUser(req) {
   const header = req.headers.authorization || '';
   const match = header.match(/^Bearer\s+(.+)$/i);
@@ -97,9 +108,18 @@ function getAuthUser(req) {
   return db.prepare('SELECT * FROM users WHERE id = ?').get(payload.uid) || null;
 }
 
-function getEffectiveUser(req) {
+function getBoundWechatUser(req) {
+  const openid = getWxCloudOpenId(req);
+  if (!openid) return null;
+  return db.prepare('SELECT * FROM users WHERE wx_openid = ?').get(openid) || null;
+}
+
+function getEffectiveUser(req, strict = false) {
   const authed = getAuthUser(req);
   if (authed) return authed;
+  const bound = getBoundWechatUser(req);
+  if (bound) return bound;
+  if (strict) return null;
   return db.prepare("SELECT * FROM users WHERE phone = '13800138000'").get();
 }
 
@@ -166,14 +186,18 @@ async function handleApi(req, res, urlObj) {
     });
   }
 
-  // 2. Public Overview (H5 + Website)
+  // 2. Public Overview (H5 + Website + MiniProgram strictAuth)
   if (method === 'GET' && pathname === '/api/overview') {
+    const strict = isStrictAuth(req, urlObj);
     const store = db.prepare('SELECT * FROM store_status WHERE id = 1').get();
     const zones = db.prepare('SELECT * FROM equipment_zones ORDER BY sort_order ASC').all();
     const plans = db.prepare('SELECT * FROM plans WHERE enabled = 1 ORDER BY sort_order ASC, id ASC').all();
     const coaches = db.prepare('SELECT id, name, title, specialty FROM coaches WHERE active = 1 ORDER BY id ASC').all();
-    const user = getEffectiveUser(req);
-    const isDemoGuest = !getAuthUser(req);
+    const authedUser = getAuthUser(req) || getBoundWechatUser(req);
+    const user = strict ? authedUser : (authedUser || db.prepare("SELECT * FROM users WHERE phone = '13800138000'").get());
+    const isDemoGuest = !authedUser;
+    const gymBound = Boolean(authedUser);
+    const gymRole = authedUser ? (authedUser.role || 'member') : 'guest';
 
     const classes = db.prepare('SELECT * FROM classes ORDER BY day_offset ASC, time_range ASC').all();
     const userBookings = user
@@ -252,7 +276,52 @@ async function handleApi(req, res, urlObj) {
       myWorkouts,
       myCheckins,
       isDemoGuest,
+      gymBound,
+      gymRole,
     });
+  }
+
+  // 2b. MiniProgram Silent Gym Identity Check (by Bearer Token or CloudRun x-wx-openid)
+  if (method === 'POST' && pathname === '/api/miniprogram/session') {
+    const authed = getAuthUser(req);
+    if (authed) {
+      return sendJson(res, 200, {
+        ok: true,
+        bound: true,
+        role: authed.role || 'member',
+        user: sanitizeUser(authed),
+      });
+    }
+    const bound = getBoundWechatUser(req);
+    if (bound) {
+      const token = signToken({ uid: bound.id, role: bound.role });
+      return sendJson(res, 200, {
+        ok: true,
+        bound: true,
+        role: bound.role || 'member',
+        token,
+        user: sanitizeUser(bound),
+      });
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      bound: false,
+      role: 'guest',
+      user: null,
+    });
+  }
+
+  // 2c. MiniProgram Unbind WeChat from Gym Account (for switching role/account)
+  if (method === 'POST' && pathname === '/api/miniprogram/unbind') {
+    const openid = getWxCloudOpenId(req);
+    const authed = getAuthUser(req);
+    if (openid) {
+      db.prepare('UPDATE users SET wx_openid = NULL WHERE wx_openid = ?').run(openid);
+    }
+    if (authed) {
+      db.prepare('UPDATE users SET wx_openid = NULL WHERE id = ?').run(authed.id);
+    }
+    return sendJson(res, 200, { ok: true, bound: false });
   }
 
   // 3. Auth Login
@@ -261,9 +330,15 @@ async function handleApi(req, res, urlObj) {
     const phone = String(body.phone || '').trim();
     const password = String(body.password || '');
     if (!phone || !password) return sendJson(res, 400, { error: '请输入账号/手机号与密码' });
-    const row = db.prepare('SELECT * FROM users WHERE phone = ? OR member_no = ?').get(phone, phone.toUpperCase());
+    let row = db.prepare('SELECT * FROM users WHERE phone = ? OR member_no = ?').get(phone, phone.toUpperCase());
     if (!row || !verifyPassword(password, row.password_hash)) {
       return sendJson(res, 401, { error: '账号或密码不正确' });
+    }
+    const openid = getWxCloudOpenId(req);
+    if (openid && body.bindWechat !== false) {
+      db.prepare('UPDATE users SET wx_openid = NULL WHERE wx_openid = ? AND id != ?').run(openid, row.id);
+      db.prepare('UPDATE users SET wx_openid = ? WHERE id = ?').run(openid, row.id);
+      row = db.prepare('SELECT * FROM users WHERE id = ?').get(row.id);
     }
     const token = signToken({ uid: row.id, role: row.role });
     return sendJson(res, 200, { token, user: sanitizeUser(row) });
@@ -281,11 +356,15 @@ async function handleApi(req, res, urlObj) {
     if (db.prepare('SELECT id FROM users WHERE phone = ?').get(phone)) {
       return sendJson(res, 409, { error: '该手机号已注册，请直接登录' });
     }
+    const openid = getWxCloudOpenId(req);
+    if (openid) {
+      db.prepare('UPDATE users SET wx_openid = NULL WHERE wx_openid = ?').run(openid);
+    }
     const memberNo = nextMemberNo();
     const info = db.prepare(`
-      INSERT INTO users (member_no, phone, name, password_hash, role, status, plan_name, days_left, pt_sessions, weekly_volume, streak_days, rank_percent, bench_kg, squat_kg, deadlift_kg)
-      VALUES (?, ?, ?, ?, 'member', 'active', '体验会员（待开卡）', 1, 0, 0, 1, 50, 60.0, 80.0, 100.0)
-    `).run(memberNo, phone, name, hashPassword(password));
+      INSERT INTO users (member_no, phone, name, password_hash, role, status, plan_name, days_left, pt_sessions, weekly_volume, streak_days, rank_percent, bench_kg, squat_kg, deadlift_kg, wx_openid)
+      VALUES (?, ?, ?, ?, 'member', 'active', '体验会员（待开卡）', 1, 0, 0, 1, 50, 60.0, 80.0, 100.0, ?)
+    `).run(memberNo, phone, name, hashPassword(password), openid || null);
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
     const token = signToken({ uid: user.id, role: user.role });
     return sendJson(res, 201, { token, user: sanitizeUser(user) });
@@ -310,8 +389,12 @@ async function handleApi(req, res, urlObj) {
 
   // 5. Dynamic 60s QR Pass
   if (method === 'GET' && pathname === '/api/pass/qr') {
-    const user = getEffectiveUser(req);
-    if (!user) return sendJson(res, 401, { error: '未登录' });
+    const user = getEffectiveUser(req, isStrictAuth(req, urlObj));
+    if (!user) return sendJson(res, 401, { error: '尚未绑定 WT·顽铁 铁馆会籍，请先登录绑定' });
+    if (user.status === 'paused') return sendJson(res, 403, { error: '您的会籍当前已停卡，请联系门店恢复后通行' });
+    if (user.role !== 'admin' && Number(user.days_left || 0) <= 0) {
+      return sendJson(res, 403, { error: '您的会籍剩余 0 天，请续卡后再刷码入馆' });
+    }
     const pass = generateDynamicPass(user.member_no);
     return sendJson(res, 200, {
       memberNo: user.member_no,
@@ -328,8 +411,8 @@ async function handleApi(req, res, urlObj) {
   const bookMatch = pathname.match(/^\/api\/classes\/(\d+)\/toggle-book$/);
   if (method === 'POST' && bookMatch) {
     const classId = Number(bookMatch[1]);
-    const user = getEffectiveUser(req);
-    if (!user) return sendJson(res, 401, { error: '请先登录' });
+    const user = getEffectiveUser(req, isStrictAuth(req, urlObj));
+    if (!user) return sendJson(res, 401, { error: '请先登录或绑定铁馆会籍后再约课' });
     if (user.status === 'paused') return sendJson(res, 400, { error: '当前处于停卡状态，请联系店长恢复后再约课' });
     if (user.days_left <= 0) return sendJson(res, 400, { error: '当前会籍已到期（0天），请续卡后再约课' });
 
@@ -385,8 +468,8 @@ async function handleApi(req, res, urlObj) {
 
   // 7. Member SBD PR Update
   if (method === 'POST' && pathname === '/api/pr') {
-    const user = getEffectiveUser(req);
-    if (!user) return sendJson(res, 401, { error: '请先登录' });
+    const user = getEffectiveUser(req, isStrictAuth(req, urlObj));
+    if (!user) return sendJson(res, 401, { error: '请先登录绑定铁馆会籍后再更新 PR' });
     const body = await readJsonBody(req);
     const col = { bench: 'bench_kg', squat: 'squat_kg', deadlift: 'deadlift_kg' }[body.lift];
     if (!col) return sendJson(res, 400, { error: '无效动作' });
@@ -403,8 +486,8 @@ async function handleApi(req, res, urlObj) {
 
   // 7b. Member Workout Volume Check-in Log
   if (method === 'POST' && pathname === '/api/workouts') {
-    const user = getEffectiveUser(req);
-    if (!user) return sendJson(res, 401, { error: '请先登录' });
+    const user = getEffectiveUser(req, isStrictAuth(req, urlObj));
+    if (!user) return sendJson(res, 401, { error: '请先登录绑定铁馆会籍后再提交训练打卡' });
     const body = await readJsonBody(req);
     const muscleKey = ['chest', 'lats', 'quads', 'shoulders', 'core'].includes(body.muscleKey) ? body.muscleKey : 'chest';
     const exercise = String(body.exercise || '').trim().slice(0, 40);
@@ -767,11 +850,22 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, { ok: true });
     }
 
-    // Verify Dynamic Pass QR Code
+    // Verify Dynamic Pass QR Code (supports both {memberNo, code} and scanned {qrText: 'WT-PASS|WT-0418|WT-XXXX-XXXX'})
     if (method === 'POST' && pathname === '/api/admin/verify-pass') {
       const body = await readJsonBody(req);
-      const memberNo = String(body.memberNo || '').trim().toUpperCase();
-      const code = String(body.code || '').trim().toUpperCase();
+      let memberNo = String(body.memberNo || '').trim().toUpperCase();
+      let code = String(body.code || '').trim().toUpperCase();
+      const qrText = String(body.qrText || '').trim().toUpperCase();
+      if (qrText && (!memberNo || !code)) {
+        const parts = qrText.split('|').map((s) => s.trim()).filter(Boolean);
+        if (parts.length >= 3 && parts[0] === 'WT-PASS') {
+          memberNo = memberNo || parts[1];
+          code = code || parts[2];
+        } else if (parts.length === 2) {
+          memberNo = memberNo || parts[0];
+          code = code || parts[1];
+        }
+      }
       const member = db.prepare("SELECT * FROM users WHERE member_no = ? AND role = 'member'").get(memberNo);
       if (!member) return sendJson(res, 404, { valid: false, message: '未找到该会员编号' });
       if (member.status === 'paused') return sendJson(res, 200, { valid: false, message: `${member.name} 当前处于停卡状态，请先恢复会籍` });
