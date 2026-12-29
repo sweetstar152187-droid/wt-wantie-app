@@ -198,12 +198,12 @@ async function exchangeMiniProgramCode(jsCode) {
 /**
  * 外部手机浏览器 H5 统一下单（非微信浏览器降级）
  */
-async function createH5Order({ outTradeNo, description, amountFen, clientIp, notifyUrl, storeName = '云边咖啡' }) {
+async function createH5Order({ outTradeNo, description, amountFen, clientIp, notifyUrl, storeName = 'WT·顽铁 coffee' }) {
   const cfg = getConfig();
   const payload = {
     appid: cfg.appId,
     mchid: cfg.mchId,
-    description: String(description || '云边咖啡饮品订单').slice(0, 120),
+    description: String(description || 'WT·顽铁 coffee 饮品订单').slice(0, 120),
     out_trade_no: outTradeNo,
     notify_url: cfg.notifyUrl || notifyUrl,
     amount: {

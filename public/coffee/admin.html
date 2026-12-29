@@ -15,11 +15,11 @@
       <p class="login-sub">WT·顽铁 coffee 独立数据库（与健身房业务完全隔离）</p>
       <div class="form-row">
         <label>主理人账号</label>
-        <input id="loginAccount" class="input" value="coffee_admin" placeholder="coffee_admin" />
+        <input id="loginAccount" class="input" autocomplete="username" placeholder="请输入吧台主理人账号" />
       </div>
       <div class="form-row">
         <label>登录密码</label>
-        <input id="loginPassword" class="input" type="password" value="yb2026" placeholder="默认密码 yb2026" />
+        <input id="loginPassword" class="input" type="password" autocomplete="current-password" placeholder="请输入登录密码" />
       </div>
       <button id="btnLogin" class="btn-primary full" type="button">进入吧台管理系统</button>
       <p id="loginErr" class="err-msg hidden"></p>
@@ -293,12 +293,19 @@
             <div class="form-row">
               <label>支付通道模式</label>
               <select id="stWxPayMode" class="input">
-                <option value="auto">自动切换（填好商户环境变量自动走真微信支付，否则走演示收银台）</option>
-                <option value="mock">强制演示模式（仅用于试运营与客户演示）</option>
-                <option value="live">强制正式微信支付（禁止演示确认）</option>
+                <option value="auto">自动切换（填好商户环境变量自动走真微信支付，否则走吧台核收模式）</option>
+                <option value="mock">试营业吧台核收模式（顾客提交点单后凭取餐号到吧台付款）</option>
+                <option value="live">强制正式微信支付（仅走微信官方收银台）</option>
               </select>
             </div>
-            <button id="btnSavePayMode" class="btn-primary sm" type="button" style="margin-bottom:14px;">保存支付模式</button>
+            <div class="form-row">
+              <label>小程序咖啡交易展示模式（提审合规一键开关）</label>
+              <select id="stMiniReviewMode" class="input">
+                <option value="0">完整扫码点单模式（正常开业营业使用）</option>
+                <option value="1">饮品菜单展示模式（若食品经营许可证尚未补齐，提审期间一键切为仅浏览菜单，过审后再切回）</option>
+              </select>
+            </div>
+            <button id="btnSavePayMode" class="btn-primary sm" type="button" style="margin-bottom:14px;">保存支付与提审模式</button>
 
             <div class="notify-box">
               <span>支付异步回调地址（填至微信支付商户平台）：</span>

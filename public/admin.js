@@ -100,16 +100,16 @@
             </div>
           </div>
           <p class="text-xs muted" style="margin:0 0 18px;">
-            默认演示店长账号：<strong>admin</strong> / 密码 <strong>wt2026</strong>（进入后可在「门店与设置」直接修改密码）。
+            请使用门店管理员账号登录（登录后可在「门店与设置」随时修改管理员密码）。
           </p>
           <form id="loginForm" class="stack-sm">
             <div>
               <label class="field-label" for="lUser">店长账号</label>
-              <input id="lUser" class="field-input" autocomplete="username" value="admin" required />
+              <input id="lUser" class="field-input" autocomplete="username" placeholder="请输入管理员账号（如 admin）" required />
             </div>
             <div>
               <label class="field-label" for="lPass">登录密码</label>
-              <input id="lPass" type="password" class="field-input" autocomplete="current-password" value="wt2026" required />
+              <input id="lPass" type="password" class="field-input" autocomplete="current-password" placeholder="请输入登录密码" required />
             </div>
             <button type="submit" class="btn btn-dark btn-block" style="margin-top:10px;">进入 WT·OS 控制台</button>
           </form>

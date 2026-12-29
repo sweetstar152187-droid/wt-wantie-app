@@ -1192,5 +1192,5 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   console.log(`[WT·顽铁] Server v3.0 listening on http://${HOST}:${PORT}`);
   console.log(`[WT·顽铁] SQLite DB: ${DB_PATH}`);
-  console.log(`[云边咖啡] Independent module mounted at /coffee & /coffee/admin (DB: ${COFFEE_DB_PATH})`);
+  console.log(`[WT·顽铁 coffee] Independent module mounted at /coffee & /coffee/admin (DB: ${COFFEE_DB_PATH})`);
 });

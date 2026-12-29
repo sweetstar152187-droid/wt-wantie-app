@@ -23,9 +23,9 @@ db.exec(`
     sub_slogan TEXT NOT NULL DEFAULT '一杯咖啡，遇见更好的自己',
     profile_quote TEXT NOT NULL DEFAULT '一杯咖啡，让生活多一点诗意',
     footer_quote TEXT NOT NULL DEFAULT '好的咖啡 值得等待',
-    address TEXT NOT NULL DEFAULT 'WT·顽铁力量空间 1F 咖啡吧台',
+    address TEXT NOT NULL DEFAULT '云南省临沧市沧源县勐董镇辰鑫酒店右副楼二楼',
     hours TEXT NOT NULL DEFAULT '08:00 - 21:30',
-    phone TEXT NOT NULL DEFAULT '400-820-6688',
+    phone TEXT NOT NULL DEFAULT '15198955427',
     notice TEXT NOT NULL DEFAULT '扫码点单免排队 · 现磨现萃约 3–5 分钟出杯',
     promo_title TEXT NOT NULL DEFAULT '消费满 50 送 10',
     promo_subtitle TEXT NOT NULL DEFAULT '成为会员 享更多专属福利',
@@ -39,6 +39,7 @@ db.exec(`
     last_order_date TEXT NOT NULL DEFAULT '',
     daily_seq INTEGER NOT NULL DEFAULT 0,
     wx_pay_mode TEXT NOT NULL DEFAULT 'auto', -- 'auto' | 'mock' | 'live'
+    mini_review_mode INTEGER NOT NULL DEFAULT 0, -- 0: 正常在线点单 | 1: 过审展示模式（仅浏览菜单，到吧台下单）
     updated_at TEXT NOT NULL DEFAULT (datetime('now', '+8 hours'))
   );
 
@@ -459,7 +460,7 @@ function seedCoffeeIfEmpty() {
     `);
     const c1 = ins.run('会员专享满 50 减 10', '全场饮品与轻食通用', 50, 10, 30, 500, 1);
     const c2 = ins.run('午后暖心立减 5 元', '满 20 元可用 · 招牌拿铁立省', 20, 5, 15, 500, 1);
-    ins.run('新客首单立减 3 元', '无门槛通用 · 欢迎来到云边咖啡', 0, 3, 30, 1000, 0);
+    ins.run('新客首单立减 3 元', '无门槛通用 · 欢迎来到 WT·顽铁 coffee', 0, 3, 30, 1000, 0);
 
     if (demoUser) {
       const uIns = db.prepare(`
@@ -480,7 +481,7 @@ function seedCoffeeIfEmpty() {
   if (demoUser && db.prepare('SELECT COUNT(*) AS c FROM coffee_addresses').get().c === 0) {
     db.prepare(`
       INSERT INTO coffee_addresses (user_id, contact_name, phone, address, tag, is_default)
-      VALUES (?, '咖啡小爱', '13800138888', '云边创意园 A 座 602 室', '公司', 1)
+      VALUES (?, '顽铁咖友', '13800138888', '沧源县勐董镇辰鑫酒店右副楼二楼 WT·顽铁', '门店', 1)
     `).run(demoUser.id);
   }
 
@@ -534,13 +535,25 @@ function seedCoffeeIfEmpty() {
       `).run(generateOrderNo(), demoUser.id, JSON.stringify(items2));
     }
   }
-  // 安全幂等迁移：若线上已有库仍使用旧示范品牌名，自动升级为 WT·顽铁 coffee
+  // 安全幂等列迁移：新增小程序提审合规展示开关 mini_review_mode
+  const storeCols = db.prepare('PRAGMA table_info(coffee_store)').all().map((c) => c.name);
+  if (!storeCols.includes('mini_review_mode')) {
+    db.exec('ALTER TABLE coffee_store ADD COLUMN mini_review_mode INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // 安全幂等迁移：若线上已有库仍使用旧示范品牌名/地址，自动升级为 WT·顽铁 coffee 沧源店
   db.prepare(`
     UPDATE coffee_store
-    SET name = 'WT·顽铁 coffee',
-        english_name = 'WT · WANTIE COFFEE',
-        address = CASE WHEN address = '云边慢生活街区 18 号一楼转角' THEN 'WT·顽铁力量空间 1F 咖啡吧台' ELSE address END
-    WHERE id = 1 AND name = '云边咖啡'
+    SET name = CASE WHEN name = '云边咖啡' THEN 'WT·顽铁 coffee' ELSE name END,
+        english_name = CASE WHEN english_name = 'YUNBIAN COFFEE' OR english_name = '' THEN 'WT · WANTIE COFFEE' ELSE english_name END,
+        address = CASE WHEN address IN ('云边慢生活街区 18 号一楼转角', 'WT·顽铁力量空间 1F 咖啡吧台') THEN '云南省临沧市沧源县勐董镇辰鑫酒店右副楼二楼' ELSE address END,
+        phone = CASE WHEN phone = '400-820-6688' THEN '15198955427' ELSE phone END
+    WHERE id = 1
+  `).run();
+  db.prepare(`
+    UPDATE coffee_coupons
+    SET subtitle = '无门槛通用 · 欢迎来到 WT·顽铁 coffee'
+    WHERE subtitle LIKE '%云边咖啡%'
   `).run();
   db.prepare(`
     UPDATE coffee_users

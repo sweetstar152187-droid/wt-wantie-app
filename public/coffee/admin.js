@@ -80,7 +80,7 @@
     if (resp.status === 401 || resp.status === 403) {
       localStorage.removeItem(ADMIN_TOKEN_KEY);
       showLogin();
-      throw new Error(data.error || '请重新登录云边咖啡后台');
+      throw new Error(data.error || '请重新登录 WT·顽铁 coffee 吧台后台');
     }
     if (!resp.ok) throw new Error(data.error || `请求失败 (${resp.status})`);
     return data;
@@ -110,7 +110,7 @@
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || '登录失败');
-      if (data.user?.role !== 'admin') throw new Error('该账号不是云边咖啡主理人权限');
+      if (data.user?.role !== 'admin') throw new Error('该账号无 WT·顽铁 coffee 吧台主理人权限');
       localStorage.setItem(ADMIN_TOKEN_KEY, data.token);
       showDashboard();
       await loadDashboard();
@@ -591,6 +591,7 @@
     $('stPickupPrefix').value = s.pickup_prefix || 'A';
     $('stNotice').value = s.notice || '';
     $('stWxPayMode').value = s.wx_pay_mode || 'auto';
+    if ($('stMiniReviewMode')) $('stMiniReviewMode').value = s.mini_review_mode ? '1' : '0';
 
     const wx = state.data.wxPayStatus;
     const isLive = wx.effectiveMode === 'live';
@@ -633,7 +634,7 @@
         if (live.latestOrderId > state.lastMaxOrderId) {
           state.lastMaxOrderId = live.latestOrderId;
           if ($('chkSound').checked) playOrderChime();
-          showToast('🔔 收到新的云边咖啡点单！');
+          showToast('🔔 收到新的 WT·顽铁 coffee 点单！');
           await loadDashboard();
         }
       } catch {}
@@ -665,7 +666,7 @@
         state.section = sec;
         document.querySelectorAll('.side-link').forEach((b) => b.classList.toggle('active', b === btn));
         document.querySelectorAll('.panel-section').forEach((p) => p.classList.toggle('active', p.id === `sec-${sec}`));
-        const [t, sub] = SEC_TITLES[sec] || ['云边咖啡后台', ''];
+        const [t, sub] = SEC_TITLES[sec] || ['WT·顽铁 coffee 吧台后台', ''];
         $('pageTitle').textContent = t;
         $('pageSub').textContent = sub;
         if (sec === 'tables') renderPlacardCanvas();
@@ -800,9 +801,12 @@
       try {
         await api('/api/admin/store', {
           method: 'POST',
-          body: { wxPayMode: $('stWxPayMode').value },
+          body: {
+            wxPayMode: $('stWxPayMode').value,
+            miniReviewMode: $('stMiniReviewMode') ? $('stMiniReviewMode').value === '1' : false,
+          },
         });
-        showToast('支付模式已更新');
+        showToast('支付与提审展示模式已更新');
         await loadDashboard();
       } catch (err) {
         showToast(err.message);

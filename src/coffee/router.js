@@ -316,7 +316,7 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
     return sendJson(res, 200, {
       status: 'ok',
       service: 'yunbian-coffee',
-      storeName: store?.name || '云边咖啡',
+      storeName: store?.name || 'WT·顽铁 coffee',
       orderCount,
       wxPay: wxpay.getWechatPayStatus(store?.wx_pay_mode || 'auto').effectiveMode,
     });
@@ -403,6 +403,7 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
         newBannerItem: store.new_banner_item,
         newBannerDesc: store.new_banner_desc,
         newBannerProductId: store.new_banner_product_id,
+        miniReviewMode: Boolean(store.mini_review_mode),
       },
       categories: categories.map((c) => ({ id: c.id, slug: c.slug, name: c.name, icon: c.icon })),
       products,
@@ -451,7 +452,7 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
   if (method === 'POST' && subPath === '/api/auth/register') {
     const body = await readJsonBody(req);
     const phone = String(body.phone || '').trim();
-    const nickname = String(body.nickname || '').trim() || '云边咖啡客';
+    const nickname = String(body.nickname || '').trim() || '顽铁咖友';
     const password = String(body.password || '');
     if (!/^1\d{10}$/.test(phone)) return sendJson(res, 400, { error: '请输入正确的 11 位手机号' });
     if (password.length < 6) return sendJson(res, 400, { error: '密码至少需要 6 位' });
@@ -697,7 +698,7 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
     }
 
     const remark = String(body.remark || '').trim().slice(0, 120);
-    const customerName = String(body.customerName || user?.nickname || '云边咖啡客').trim().slice(0, 30);
+    const customerName = String(body.customerName || user?.nickname || '顽铁咖友').trim().slice(0, 30);
     const customerPhone = String(body.customerPhone || user?.phone || '').trim().slice(0, 20);
 
     const validatedItems = [];
@@ -972,7 +973,7 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
   if (subPath.startsWith('/api/admin/')) {
     const admin = getAuthCoffeeUser(req);
     if (!admin || admin.role !== 'admin') {
-      return sendJson(res, 403, { error: '需要云边咖啡主理人权限登录' });
+      return sendJson(res, 403, { error: '需要 WT·顽铁 coffee 吧台主理人权限登录' });
     }
 
     // Admin Dashboard Full Payload
@@ -1047,7 +1048,7 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
           trend,
         },
         system: {
-          service: '云边咖啡独立系统 v1.0',
+          service: 'WT·顽铁 coffee 独立点单系统 v2.0',
           dbFile: 'coffee.sqlite（与健身房物理隔离）',
           dbSizeKb,
         },
@@ -1061,10 +1062,34 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
         WHERE order_status IN ('pending_pay', 'paid', 'making', 'ready')
         ORDER BY CASE order_status WHEN 'paid' THEN 0 WHEN 'making' THEN 1 WHEN 'ready' THEN 2 ELSE 3 END, id ASC
       `).all().map(formatOrder);
+      const today = getBeijingDateStr();
       const latest = db.prepare('SELECT MAX(id) AS maxId FROM coffee_orders').get();
+      const todayRow = db.prepare(`
+        SELECT COALESCE(SUM(pay_amount), 0) AS rev, COALESCE(SUM(item_count), 0) AS cups, COUNT(*) AS orders
+        FROM coffee_orders
+        WHERE pay_status = 'paid' AND substr(created_at, 1, 10) = ?
+      `).get(today);
+      const products = db.prepare(`
+        SELECT p.id, p.name, p.price, p.is_available AS isAvailable, c.name AS categoryName
+        FROM coffee_products p
+        LEFT JOIN coffee_categories c ON c.id = p.category_id
+        ORDER BY p.sort_order ASC, p.id ASC
+      `).all();
       return sendJson(res, 200, {
         latestOrderId: Number(latest?.maxId || 0),
         activeOrders,
+        todayStats: {
+          revenue: Number(Number(todayRow?.rev || 0).toFixed(2)),
+          cups: Number(todayRow?.cups || 0),
+          orders: Number(todayRow?.orders || 0),
+        },
+        products: products.map((p) => ({
+          id: p.id,
+          name: p.name,
+          price: Number(p.price),
+          categoryName: p.categoryName || '',
+          isAvailable: Boolean(p.isAvailable),
+        })),
         counts: {
           pendingPay: activeOrders.filter((o) => o.orderStatus === 'pending_pay').length,
           paid: activeOrders.filter((o) => o.orderStatus === 'paid').length,
@@ -1141,13 +1166,14 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
       const body = await readJsonBody(req);
       const cur = db.prepare('SELECT * FROM coffee_store WHERE id = 1').get();
       const wxPayMode = ['auto', 'mock', 'live'].includes(body.wxPayMode) ? body.wxPayMode : cur.wx_pay_mode;
+      const miniReviewMode = body.miniReviewMode !== undefined ? (body.miniReviewMode ? 1 : 0) : (cur.mini_review_mode ? 1 : 0);
       db.prepare(`
         UPDATE coffee_store SET
           name = ?, english_name = ?, slogan = ?, sub_slogan = ?, profile_quote = ?, footer_quote = ?,
           address = ?, hours = ?, phone = ?, notice = ?,
           promo_title = ?, promo_subtitle = ?, promo_threshold = ?, promo_discount = ?,
           new_banner_title = ?, new_banner_item = ?, new_banner_desc = ?, new_banner_product_id = ?,
-          pickup_prefix = ?, wx_pay_mode = ?, updated_at = datetime('now', '+8 hours')
+          pickup_prefix = ?, wx_pay_mode = ?, mini_review_mode = ?, updated_at = datetime('now', '+8 hours')
         WHERE id = 1
       `).run(
         String(body.name ?? cur.name).trim().slice(0, 30) || cur.name,
@@ -1169,7 +1195,8 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
         String(body.newBannerDesc ?? cur.new_banner_desc).trim().slice(0, 60),
         body.newBannerProductId ? Number(body.newBannerProductId) : cur.new_banner_product_id,
         String(body.pickupPrefix ?? cur.pickup_prefix).trim().toUpperCase().slice(0, 2) || 'A',
-        wxPayMode
+        wxPayMode,
+        miniReviewMode
       );
       return sendJson(res, 200, { ok: true });
     }

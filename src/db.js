@@ -246,10 +246,18 @@ function seedIfEmpty() {
   if (db.prepare('SELECT COUNT(*) AS c FROM store_status').get().c === 0) {
     db.prepare(`
       INSERT INTO store_status (id, name, address, hours, notice, current_people, max_capacity, last_tick_date)
-      VALUES (1, 'WT·顽铁 静安旗舰', '静安核心商圈 24H 极简铁馆', '24H 全天候开放', '0 现场推销 · 扫码 3 秒入馆', 18, 60, ?)
+      VALUES (1, 'WT·顽铁 沧源旗舰馆', '云南省临沧市沧源县勐董镇辰鑫酒店右副楼二楼', '24H 全天候开放', '0 现场推销 · 扫码 3 秒入馆 · 馆内现磨咖啡', 18, 60, ?)
     `).run(todayStr);
   } else {
     db.prepare("UPDATE store_status SET last_tick_date = ? WHERE id = 1 AND (last_tick_date IS NULL OR last_tick_date = '')").run(todayStr);
+    // 无损迁移：若仍为旧演示默认店名，自动升级为沧源县顽铁健身房真实门店信息
+    db.prepare(`
+      UPDATE store_status
+      SET name = 'WT·顽铁 沧源旗舰馆',
+          address = '云南省临沧市沧源县勐董镇辰鑫酒店右副楼二楼',
+          notice = CASE WHEN notice = '0 现场推销 · 扫码 3 秒入馆' THEN '0 现场推销 · 扫码 3 秒入馆 · 馆内现磨咖啡' ELSE notice END
+      WHERE id = 1 AND name = 'WT·顽铁 静安旗舰'
+    `).run();
   }
 
   if (db.prepare('SELECT COUNT(*) AS c FROM equipment_zones').get().c === 0) {
