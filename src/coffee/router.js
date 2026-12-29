@@ -91,6 +91,11 @@ function getWxCloudOpenId(req) {
   return raw.length >= 8 ? raw : '';
 }
 
+function getMiniClientKey(req) {
+  const raw = String(req.headers['x-wt-client-id'] || '').trim();
+  return /^wtc_[a-zA-Z0-9_-]{12,64}$/.test(raw) ? `client:${raw}` : '';
+}
+
 function findOrCreateWechatCoffeeUser(openid) {
   if (!openid) return null;
   let user = db.prepare('SELECT * FROM coffee_users WHERE openid = ?').get(openid);
@@ -127,7 +132,7 @@ function getAuthCoffeeUser(req) {
 function getEffectiveCoffeeUser(req) {
   const authed = getAuthCoffeeUser(req);
   if (authed) return authed;
-  const wxOpenid = getWxCloudOpenId(req);
+  const wxOpenid = getWxCloudOpenId(req) || getMiniClientKey(req);
   if (wxOpenid) return findOrCreateWechatCoffeeUser(wxOpenid);
   return db.prepare("SELECT * FROM coffee_users WHERE phone = '13800138888'").get() || null;
 }
@@ -578,6 +583,21 @@ async function handleCoffeeRequest(req, res, urlObj, { isDedicatedHost = false }
         console.warn('[COFFEE-MINI-LOGIN-FALLBACK]', err.message);
       }
     }
+
+    const clientKey = getMiniClientKey(req);
+    if (clientKey) {
+      const user = findOrCreateWechatCoffeeUser(clientKey);
+      const token = signCoffeeToken({ uid: user.id, role: user.role });
+      return sendJson(res, 200, {
+        ok: true,
+        isDemo: false,
+        isStaff: user.role === 'admin',
+        coffeeRole: user.role || 'member',
+        token,
+        user: sanitizeCoffeeUser(user),
+      });
+    }
+
     const demo = db.prepare("SELECT * FROM coffee_users WHERE phone = '13800138888'").get();
     if (!demo) return sendJson(res, 500, { error: '默认体验账号不存在' });
     const token = signCoffeeToken({ uid: demo.id, role: demo.role });

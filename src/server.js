@@ -13,6 +13,7 @@ const {
 } = require('./auth');
 const { handleCoffeeRequest } = require('./coffee/router');
 const { COFFEE_DB_PATH } = require('./coffee/db');
+const wxpay = require('./coffee/wxpay');
 
 const COFFEE_HOSTS = new Set(
   String(process.env.COFFEE_HOSTS || process.env.COFFEE_HOST || '')
@@ -93,10 +94,35 @@ function getWxCloudOpenId(req) {
   return raw.length >= 8 ? raw : '';
 }
 
+function getMiniClientKey(req) {
+  const raw = String(req.headers['x-wt-client-id'] || '').trim();
+  return /^wtc_[a-zA-Z0-9_-]{12,64}$/.test(raw) ? `client:${raw}` : '';
+}
+
+function getRequestIdentityKey(req) {
+  return getWxCloudOpenId(req) || getMiniClientKey(req);
+}
+
+async function resolveGymWechatKey(req, body = null) {
+  const cloudOpenid = getWxCloudOpenId(req);
+  if (cloudOpenid) return cloudOpenid;
+  const code = body && body.code ? String(body.code).trim() : '';
+  const cfg = wxpay.getConfig();
+  if (code && cfg.miniAppId && cfg.miniAppSecret) {
+    try {
+      const session = await wxpay.exchangeMiniProgramCode(code);
+      if (session && session.openid) return session.openid;
+    } catch (err) {
+      console.warn('[GYM-MINI-SESSION-FALLBACK]', err.message);
+    }
+  }
+  return getMiniClientKey(req);
+}
+
 function isStrictAuth(req, urlObj) {
   if (String(req.headers['x-strict-auth'] || '') === '1') return true;
   if (urlObj && urlObj.searchParams.get('strictAuth') === '1') return true;
-  return Boolean(getWxCloudOpenId(req));
+  return Boolean(getRequestIdentityKey(req));
 }
 
 function getAuthUser(req) {
@@ -108,8 +134,8 @@ function getAuthUser(req) {
   return db.prepare('SELECT * FROM users WHERE id = ?').get(payload.uid) || null;
 }
 
-function getBoundWechatUser(req) {
-  const openid = getWxCloudOpenId(req);
+function getBoundWechatUser(req, explicitOpenid = '') {
+  const openid = explicitOpenid || getRequestIdentityKey(req);
   if (!openid) return null;
   return db.prepare('SELECT * FROM users WHERE wx_openid = ?').get(openid) || null;
 }
@@ -281,8 +307,9 @@ async function handleApi(req, res, urlObj) {
     });
   }
 
-  // 2b. MiniProgram Silent Gym Identity Check (by Bearer Token or CloudRun x-wx-openid)
+  // 2b. MiniProgram Silent Gym Identity Check (by Bearer Token, CloudRun x-wx-openid, jscode2session, or x-wt-client-id)
   if (method === 'POST' && pathname === '/api/miniprogram/session') {
+    const body = await readJsonBody(req);
     const authed = getAuthUser(req);
     if (authed) {
       return sendJson(res, 200, {
@@ -292,7 +319,8 @@ async function handleApi(req, res, urlObj) {
         user: sanitizeUser(authed),
       });
     }
-    const bound = getBoundWechatUser(req);
+    const wxKey = await resolveGymWechatKey(req, body);
+    const bound = getBoundWechatUser(req, wxKey);
     if (bound) {
       const token = signToken({ uid: bound.id, role: bound.role });
       return sendJson(res, 200, {
@@ -313,7 +341,8 @@ async function handleApi(req, res, urlObj) {
 
   // 2c. MiniProgram Unbind WeChat from Gym Account (for switching role/account)
   if (method === 'POST' && pathname === '/api/miniprogram/unbind') {
-    const openid = getWxCloudOpenId(req);
+    const body = await readJsonBody(req);
+    const openid = await resolveGymWechatKey(req, body);
     const authed = getAuthUser(req);
     if (openid) {
       db.prepare('UPDATE users SET wx_openid = NULL WHERE wx_openid = ?').run(openid);
@@ -334,7 +363,7 @@ async function handleApi(req, res, urlObj) {
     if (!row || !verifyPassword(password, row.password_hash)) {
       return sendJson(res, 401, { error: '账号或密码不正确' });
     }
-    const openid = getWxCloudOpenId(req);
+    const openid = await resolveGymWechatKey(req, body);
     if (openid && body.bindWechat !== false) {
       db.prepare('UPDATE users SET wx_openid = NULL WHERE wx_openid = ? AND id != ?').run(openid, row.id);
       db.prepare('UPDATE users SET wx_openid = ? WHERE id = ?').run(openid, row.id);
@@ -356,7 +385,7 @@ async function handleApi(req, res, urlObj) {
     if (db.prepare('SELECT id FROM users WHERE phone = ?').get(phone)) {
       return sendJson(res, 409, { error: '该手机号已注册，请直接登录' });
     }
-    const openid = getWxCloudOpenId(req);
+    const openid = await resolveGymWechatKey(req, body);
     if (openid) {
       db.prepare('UPDATE users SET wx_openid = NULL WHERE wx_openid = ?').run(openid);
     }
