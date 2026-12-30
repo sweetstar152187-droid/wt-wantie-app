@@ -35,6 +35,8 @@ function isCoffeeHost(req) {
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const UPLOADS_DIR = path.join(path.dirname(DB_PATH), 'uploads');
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -67,12 +69,12 @@ function sendJson(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = 6 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
-      if (raw.length > 512 * 1024) {
+      if (raw.length > maxBytes) {
         reject(new Error('PAYLOAD_TOO_LARGE'));
         req.destroy();
       }
@@ -278,6 +280,8 @@ async function handleApi(req, res, urlObj) {
         labelZh: z.label_zh,
         title: z.title,
         rackName: z.rack_name,
+        imageUrl: z.image_url || '/assets/wt-hero-barbell.jpg',
+        description: z.description || '',
         freeCount: z.free_count,
         totalCount: z.total_count,
         presetMoves: z.preset_moves,
@@ -291,7 +295,9 @@ async function handleApi(req, res, urlObj) {
         name: p.name,
         price: p.price,
         unit: p.unit,
+        cardType: p.card_type || 'time',
         daysGrant: p.days_grant,
+        timesGrant: Number(p.times_grant || 0),
         ptGrant: p.pt_grant,
         description: p.description,
         featured: Boolean(p.featured),
@@ -421,15 +427,23 @@ async function handleApi(req, res, urlObj) {
     const user = getEffectiveUser(req, isStrictAuth(req, urlObj));
     if (!user) return sendJson(res, 401, { error: '尚未绑定 WT·顽铁 铁馆会籍，请先登录绑定' });
     if (user.status === 'paused') return sendJson(res, 403, { error: '您的会籍当前已停卡，请联系门店恢复后通行' });
-    if (user.role !== 'admin' && Number(user.days_left || 0) <= 0) {
-      return sendJson(res, 403, { error: '您的会籍剩余 0 天，请续卡后再刷码入馆' });
+    const isTimesCard = (user.card_type || 'time') === 'times';
+    if (user.role !== 'admin') {
+      if (isTimesCard && Number(user.remaining_times || 0) <= 0) {
+        return sendJson(res, 403, { error: '您的次卡剩余 0 次，请续充后再扫码入场' });
+      }
+      if (!isTimesCard && Number(user.days_left || 0) <= 0) {
+        return sendJson(res, 403, { error: '您的会籍剩余 0 天，请续卡后再刷码入馆' });
+      }
     }
     const pass = generateDynamicPass(user.member_no);
     return sendJson(res, 200, {
       memberNo: user.member_no,
       name: user.name,
       planName: user.plan_name,
+      cardType: user.card_type || 'time',
       daysLeft: user.days_left,
+      remainingTimes: Number(user.remaining_times || 0),
       status: user.status,
       code: pass.code,
       remainingSec: pass.remainingSec,
@@ -443,7 +457,15 @@ async function handleApi(req, res, urlObj) {
     const user = getEffectiveUser(req, isStrictAuth(req, urlObj));
     if (!user) return sendJson(res, 401, { error: '请先登录或绑定铁馆会籍后再约课' });
     if (user.status === 'paused') return sendJson(res, 400, { error: '当前处于停卡状态，请联系店长恢复后再约课' });
-    if (user.days_left <= 0) return sendJson(res, 400, { error: '当前会籍已到期（0天），请续卡后再约课' });
+    const isTimesCard = (user.card_type || 'time') === 'times';
+    if (user.role !== 'admin') {
+      if (isTimesCard && Number(user.remaining_times || 0) <= 0) {
+        return sendJson(res, 400, { error: '当前次卡剩余 0 次，请续充后再约课' });
+      }
+      if (!isTimesCard && user.days_left <= 0) {
+        return sendJson(res, 400, { error: '当前会籍已到期（0天），请续卡后再约课' });
+      }
+    }
 
     try {
       db.exec('BEGIN IMMEDIATE');
@@ -691,26 +713,45 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, { ok: true });
     }
 
-    // Equipment rack free-count update
+    // Upload Equipment / Store Photo (stored in persistent DATA_DIR/uploads)
+    if (method === 'POST' && pathname === '/api/admin/upload-image') {
+      const body = await readJsonBody(req, 6 * 1024 * 1024);
+      const dataUrl = String(body.dataUrl || '');
+      const m = dataUrl.match(/^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i);
+      if (!m) return sendJson(res, 400, { error: '仅支持 PNG / JPG / WEBP 图片上传' });
+      const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+      const buf = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
+      if (buf.length > 4 * 1024 * 1024) return sendJson(res, 400, { error: '单张图片不能超过 4MB' });
+      const filename = `equip_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+      fs.writeFileSync(path.join(UPLOADS_DIR, filename), buf);
+      return sendJson(res, 200, { ok: true, url: `/uploads/${filename}` });
+    }
+
+    // Equipment Showcase Update (Photo, Title, Rack Name, Moves & Description)
     if (method === 'POST' && pathname === '/api/admin/zones') {
       const body = await readJsonBody(req);
       const zone = db.prepare('SELECT * FROM equipment_zones WHERE muscle_key = ?').get(String(body.key || ''));
       if (!zone) return sendJson(res, 404, { error: '器械区不存在' });
       const total = body.totalCount !== undefined ? Math.max(1, Math.min(50, Number(body.totalCount))) : zone.total_count;
       const free = Math.max(0, Math.min(total, Number(body.freeCount ?? zone.free_count)));
-      const rackName = body.rackName ? String(body.rackName).trim().slice(0, 40) : zone.rack_name;
-      db.prepare('UPDATE equipment_zones SET free_count = ?, total_count = ?, rack_name = ? WHERE muscle_key = ?')
-        .run(free, total, rackName, zone.muscle_key);
-      return sendJson(res, 200, { ok: true, freeCount: free, totalCount: total });
+      const rackName = body.rackName !== undefined ? String(body.rackName).trim().slice(0, 60) : zone.rack_name;
+      const presetMoves = body.presetMoves !== undefined ? String(body.presetMoves).trim().slice(0, 120) : zone.preset_moves;
+      const description = body.description !== undefined ? String(body.description).trim().slice(0, 240) : (zone.description || '');
+      const imageUrl = body.imageUrl !== undefined ? String(body.imageUrl).trim().slice(0, 300) : (zone.image_url || '');
+      db.prepare('UPDATE equipment_zones SET free_count = ?, total_count = ?, rack_name = ?, preset_moves = ?, description = ?, image_url = ? WHERE muscle_key = ?')
+        .run(free, total, rackName || zone.rack_name, presetMoves || zone.preset_moves, description, imageUrl, zone.muscle_key);
+      return sendJson(res, 200, { ok: true, freeCount: free, totalCount: total, imageUrl });
     }
 
-    // Create Member (+ optional initial revenue record)
+    // Create Member (+ supports Time Card & Times Card + optional initial revenue record)
     if (method === 'POST' && pathname === '/api/admin/members') {
       const body = await readJsonBody(req);
       const name = String(body.name || '').trim();
       const phone = String(body.phone || '').trim();
       const planName = String(body.planName || '顽铁月度畅练卡').trim();
-      const daysLeft = Math.max(0, Number(body.daysLeft ?? 30));
+      const cardType = body.cardType === 'times' ? 'times' : 'time';
+      const daysLeft = Math.max(0, Number(body.daysLeft ?? (cardType === 'times' ? 180 : 30)));
+      const remainingTimes = Math.max(0, Number(body.remainingTimes ?? (cardType === 'times' ? 10 : 0)));
       const ptSessions = Math.max(0, Number(body.ptSessions ?? 0));
       const notes = String(body.notes || '').trim().slice(0, 200);
       const password = String(body.password || '123456');
@@ -723,9 +764,9 @@ async function handleApi(req, res, urlObj) {
       }
       const memberNo = nextMemberNo();
       const info = db.prepare(`
-        INSERT INTO users (member_no, phone, name, password_hash, role, status, notes, plan_name, days_left, pt_sessions, weekly_volume, streak_days, rank_percent, bench_kg, squat_kg, deadlift_kg)
-        VALUES (?, ?, ?, ?, 'member', 'active', ?, ?, ?, ?, 0, 1, 50, 60, 80, 100)
-      `).run(memberNo, phone, name, hashPassword(password), notes, planName, daysLeft, ptSessions);
+        INSERT INTO users (member_no, phone, name, password_hash, role, status, notes, plan_name, card_type, days_left, remaining_times, pt_sessions, weekly_volume, streak_days, rank_percent, bench_kg, squat_kg, deadlift_kg)
+        VALUES (?, ?, ?, ?, 'member', 'active', ?, ?, ?, ?, ?, ?, 0, 1, 50, 60, 80, 100)
+      `).run(memberNo, phone, name, hashPassword(password), notes, planName, cardType, daysLeft, remainingTimes, ptSessions);
 
       if (paidAmount > 0) {
         db.prepare(`
@@ -820,13 +861,15 @@ async function handleApi(req, res, urlObj) {
       const body = await readJsonBody(req);
       const name = String(body.name ?? member.name).trim() || member.name;
       const planName = String(body.planName ?? member.plan_name).trim() || member.plan_name;
+      const cardType = ['time', 'times'].includes(body.cardType) ? body.cardType : (member.card_type || 'time');
       const status = ['active', 'paused'].includes(body.status) ? body.status : member.status;
       const notes = String(body.notes ?? member.notes).trim().slice(0, 200);
       const daysLeft = body.daysLeft !== undefined ? Math.max(0, Number(body.daysLeft)) : member.days_left;
+      const remainingTimes = body.remainingTimes !== undefined ? Math.max(0, Number(body.remainingTimes)) : Number(member.remaining_times || 0);
       const ptSessions = body.ptSessions !== undefined ? Math.max(0, Number(body.ptSessions)) : member.pt_sessions;
 
-      db.prepare('UPDATE users SET name = ?, plan_name = ?, status = ?, notes = ?, days_left = ?, pt_sessions = ? WHERE id = ?')
-        .run(name, planName, status, notes, daysLeft, ptSessions, id);
+      db.prepare('UPDATE users SET name = ?, plan_name = ?, card_type = ?, status = ?, notes = ?, days_left = ?, remaining_times = ?, pt_sessions = ? WHERE id = ?')
+        .run(name, planName, cardType, status, notes, daysLeft, remainingTimes, ptSessions, id);
 
       if (body.resetPassword && String(body.resetPassword).length >= 6) {
         db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(String(body.resetPassword)), id);
@@ -841,7 +884,7 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, { ok: true });
     }
 
-    // Member Renew / Top-up (+ automatic transaction logging!)
+    // Member Renew / Top-up (+ supports Time Card Days & Times Card Count + automatic transaction logging)
     const memberTopup = pathname.match(/^\/api\/admin\/members\/(\d+)\/topup$/);
     if (method === 'POST' && memberTopup) {
       const id = Number(memberTopup[1]);
@@ -849,14 +892,29 @@ async function handleApi(req, res, urlObj) {
       if (!member) return sendJson(res, 404, { error: '会员不存在' });
       const body = await readJsonBody(req);
       const addDays = Number(body.addDays || 0);
+      const addTimes = Number(body.addTimes || 0);
       const addPt = Number(body.addPt || 0);
+      const nextCardType = ['time', 'times'].includes(body.cardType)
+        ? body.cardType
+        : (addTimes > 0 ? 'times' : (member.card_type || 'time'));
       const amount = Math.max(0, Number(body.amount || 0));
-      const itemName = String(body.itemName || (addPt > 0 ? `私教充值 +${addPt} 节` : `会籍续期 +${addDays} 天`)).trim();
+      const defaultItem = addTimes > 0
+        ? `次卡充值 +${addTimes} 次`
+        : (addPt > 0 ? `私教充值 +${addPt} 节` : `会籍续期 +${addDays} 天`);
+      const itemName = String(body.itemName || defaultItem).trim();
       const payMethod = String(body.payMethod || '微信转账').trim();
       const note = String(body.note || '').trim().slice(0, 120);
 
-      db.prepare("UPDATE users SET days_left = MAX(0, days_left + ?), pt_sessions = MAX(0, pt_sessions + ?), plan_name = COALESCE(NULLIF(?, ''), plan_name), status = ? WHERE id = ?")
-        .run(addDays, addPt, String(body.planName || '').trim(), 'active', id);
+      db.prepare(`
+        UPDATE users
+        SET card_type = ?,
+            days_left = MAX(0, days_left + ?),
+            remaining_times = MAX(0, remaining_times + ?),
+            pt_sessions = MAX(0, pt_sessions + ?),
+            plan_name = COALESCE(NULLIF(?, ''), plan_name),
+            status = 'active'
+        WHERE id = ?
+      `).run(nextCardType, addDays, addTimes, addPt, String(body.planName || '').trim(), id);
 
       if (amount > 0) {
         db.prepare(`
@@ -867,19 +925,30 @@ async function handleApi(req, res, urlObj) {
       return sendJson(res, 200, { ok: true });
     }
 
-    // Manual Member Check-in from Member Row
+    // Manual Member Check-in from Member Row (auto-deduct 1 time if Times Card)
     const memberCheckin = pathname.match(/^\/api\/admin\/members\/(\d+)\/checkin$/);
     if (method === 'POST' && memberCheckin) {
       const id = Number(memberCheckin[1]);
       const member = db.prepare("SELECT * FROM users WHERE id = ? AND role = 'member'").get(id);
       if (!member) return sendJson(res, 404, { error: '会员不存在' });
-      db.prepare("INSERT INTO checkins (user_id, member_no, member_name, method) VALUES (?, ?, ?, '前台手动入馆')")
-        .run(member.id, member.member_no, member.name);
+      const isTimes = (member.card_type || 'time') === 'times';
+      if (isTimes) {
+        if (Number(member.remaining_times || 0) <= 0) {
+          return sendJson(res, 400, { error: `${member.name} 次卡剩余 0 次，请先充次` });
+        }
+        const leftAfter = Number(member.remaining_times) - 1;
+        db.prepare('UPDATE users SET remaining_times = ? WHERE id = ?').run(leftAfter, id);
+        db.prepare('INSERT INTO checkins (user_id, member_no, member_name, method) VALUES (?, ?, ?, ?)')
+          .run(member.id, member.member_no, member.name, `前台手动核销次卡（-1次，余 ${leftAfter} 次）`);
+      } else {
+        db.prepare("INSERT INTO checkins (user_id, member_no, member_name, method) VALUES (?, ?, ?, '前台手动入馆')")
+          .run(member.id, member.member_no, member.name);
+      }
       db.prepare('UPDATE store_status SET current_people = MIN(max_capacity, current_people + 1) WHERE id = 1').run();
       return sendJson(res, 200, { ok: true });
     }
 
-    // Verify Dynamic Pass QR Code (supports both {memberNo, code} and scanned {qrText: 'WT-PASS|WT-0418|WT-XXXX-XXXX'})
+    // Verify Member Entry QR Code (auto-identifies Time Card vs Times Card & deducts 1 time atomically!)
     if (method === 'POST' && pathname === '/api/admin/verify-pass') {
       const body = await readJsonBody(req);
       let memberNo = String(body.memberNo || '').trim().toUpperCase();
@@ -898,19 +967,39 @@ async function handleApi(req, res, urlObj) {
       const member = db.prepare("SELECT * FROM users WHERE member_no = ? AND role = 'member'").get(memberNo);
       if (!member) return sendJson(res, 404, { valid: false, message: '未找到该会员编号' });
       if (member.status === 'paused') return sendJson(res, 200, { valid: false, message: `${member.name} 当前处于停卡状态，请先恢复会籍` });
-      if (member.days_left <= 0) return sendJson(res, 200, { valid: false, message: `${member.name} 会籍已到期（0天），请提醒续卡` });
+
+      const isTimes = (member.card_type || 'time') === 'times';
+      if (isTimes && Number(member.remaining_times || 0) <= 0) {
+        return sendJson(res, 200, { valid: false, message: `${member.name} 次卡剩余 0 次，请先续充次数` });
+      }
+      if (!isTimes && member.days_left <= 0) {
+        return sendJson(res, 200, { valid: false, message: `${member.name} 会籍已到期（0天），请提醒续卡` });
+      }
 
       const valid = verifyDynamicPass(member.member_no, code);
+      let remainingTimes = Number(member.remaining_times || 0);
       if (valid) {
         db.prepare('UPDATE store_status SET current_people = MIN(max_capacity, current_people + 1) WHERE id = 1').run();
-        db.prepare("INSERT INTO checkins (user_id, member_no, member_name, method) VALUES (?, ?, ?, '动态门禁码')")
-          .run(member.id, member.member_no, member.name);
+        if (isTimes) {
+          remainingTimes = Math.max(0, remainingTimes - 1);
+          db.prepare('UPDATE users SET remaining_times = ? WHERE id = ?').run(remainingTimes, member.id);
+          db.prepare('INSERT INTO checkins (user_id, member_no, member_name, method) VALUES (?, ?, ?, ?)')
+            .run(member.id, member.member_no, member.name, `次卡扫码入馆（-1次，余 ${remainingTimes} 次）`);
+        } else {
+          db.prepare('INSERT INTO checkins (user_id, member_no, member_name, method) VALUES (?, ?, ?, ?)')
+            .run(member.id, member.member_no, member.name, `会员扫码入馆（余 ${member.days_left} 天）`);
+        }
       }
+      const okMsg = isTimes
+        ? `核销通过：${member.name}（次卡已扣 1 次，剩余 ${remainingTimes} 次）已放行`
+        : `核销通过：${member.name}（${member.plan_name} · 剩余 ${member.days_left} 天）已放行`;
       return sendJson(res, 200, {
         valid,
         memberName: member.name,
+        cardType: member.card_type || 'time',
         daysLeft: member.days_left,
-        message: valid ? `核销通过：${member.name}（剩余 ${member.days_left} 天）已入馆放行` : '动态码已过期或无效，请让会员刷新二维码',
+        remainingTimes,
+        message: valid ? okMsg : '核销码已过期或无效，请让会员刷新二维码',
       });
     }
 
@@ -972,7 +1061,9 @@ async function handleApi(req, res, urlObj) {
       const tag = String(body.tag || 'PASS').trim().toUpperCase().slice(0, 24);
       const price = Math.max(0, Number(body.price || 0));
       const unit = String(body.unit || '/ 月').trim().slice(0, 16);
+      const cardType = body.cardType === 'times' ? 'times' : 'time';
       const daysGrant = Math.max(0, Number(body.daysGrant || 0));
+      const timesGrant = Math.max(0, Number(body.timesGrant || 0));
       const ptGrant = Math.max(0, Number(body.ptGrant || 0));
       const description = String(body.description || '').trim().slice(0, 200);
       const featured = body.featured ? 1 : 0;
@@ -981,16 +1072,16 @@ async function handleApi(req, res, urlObj) {
 
       if (body.id) {
         db.prepare(`
-          UPDATE plans SET tag = ?, name = ?, price = ?, unit = ?, days_grant = ?, pt_grant = ?, description = ?, featured = ?, enabled = ?
+          UPDATE plans SET tag = ?, name = ?, price = ?, unit = ?, card_type = ?, days_grant = ?, times_grant = ?, pt_grant = ?, description = ?, featured = ?, enabled = ?
           WHERE id = ?
-        `).run(tag, name, price, unit, daysGrant, ptGrant, description, featured, enabled, Number(body.id));
+        `).run(tag, name, price, unit, cardType, daysGrant, timesGrant, ptGrant, description, featured, enabled, Number(body.id));
         return sendJson(res, 200, { ok: true });
       }
       const code = `plan_${Date.now().toString(36)}`;
       db.prepare(`
-        INSERT INTO plans (code, tag, name, price, unit, days_grant, pt_grant, description, featured, enabled, sort_order)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 99)
-      `).run(code, tag, name, price, unit, daysGrant, ptGrant, description, featured, enabled);
+        INSERT INTO plans (code, tag, name, price, unit, card_type, days_grant, times_grant, pt_grant, description, featured, enabled, sort_order)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 99)
+      `).run(code, tag, name, price, unit, cardType, daysGrant, timesGrant, ptGrant, description, featured, enabled);
       return sendJson(res, 201, { ok: true });
     }
 
@@ -1164,6 +1255,25 @@ const server = http.createServer(async (req, res) => {
     // 同域名子路径隔离分流（/coffee、/coffee/admin、/coffee/api/*）
     if (pathname === '/coffee' || pathname.startsWith('/coffee/')) {
       return await handleCoffeeRequest(req, res, urlObj, { isDedicatedHost: false });
+    }
+
+    if (pathname.startsWith('/uploads/')) {
+      const fname = path.basename(pathname.slice('/uploads/'.length));
+      if (!/^[a-zA-Z0-9._-]+$/.test(fname)) {
+        res.writeHead(400);
+        return res.end('Bad filename');
+      }
+      const safeFile = path.resolve(UPLOADS_DIR, fname);
+      if (!safeFile.startsWith(UPLOADS_DIR) || !fs.existsSync(safeFile)) {
+        res.writeHead(404);
+        return res.end('Not Found');
+      }
+      const ext = path.extname(safeFile).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': 'public, max-age=86400',
+      });
+      return fs.createReadStream(safeFile).pipe(res);
     }
 
     if (pathname.startsWith('/api/')) {

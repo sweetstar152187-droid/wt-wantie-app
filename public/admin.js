@@ -161,12 +161,25 @@
           <div>
             <label class="field-label white-muted" for="amPlan">选择办理卡项</label>
             <select id="amPlan" class="field-input-dark">
-              ${plans.map((p) => `<option value="${esc(p.name)}" data-days="${p.days_grant}" data-pt="${p.pt_grant}" data-price="${p.price}" style="color:#000;">${esc(p.name)}（¥${p.price}）</option>`).join('')}
+              ${plans.map((p) => `<option value="${esc(p.name)}" data-cardtype="${p.card_type || 'time'}" data-days="${p.days_grant}" data-times="${p.times_grant || 0}" data-pt="${p.pt_grant}" data-price="${p.price}" style="color:#000;">${esc(p.name)}（¥${p.price}${p.card_type === 'times' ? ` · ${p.times_grant || 10}次` : ''}）</option>`).join('')}
             </select>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label class="field-label white-muted" for="amCardType">卡类型</label>
+              <select id="amCardType" class="field-input-dark">
+                <option value="time" style="color:#000;">时长卡（按天数有效）</option>
+                <option value="times" style="color:#000;">次卡（进场扫码自动扣 1 次）</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label white-muted" for="amTimes">次卡初始次数</label>
+              <input id="amTimes" type="number" class="field-input-dark" value="${plans[0]?.times_grant ?? 0}" min="0" />
+            </div>
           </div>
           <div class="grid-3">
             <div>
-              <label class="field-label white-muted" for="amDays">初始天数</label>
+              <label class="field-label white-muted" for="amDays">有效天数</label>
               <input id="amDays" type="number" class="field-input-dark" value="${plans[0]?.days_grant ?? 30}" min="0" />
             </div>
             <div>
@@ -203,12 +216,17 @@
     );
 
     const sel = document.getElementById('amPlan');
-    sel.addEventListener('change', () => {
+    const syncPlanDefaults = () => {
       const opt = sel.options[sel.selectedIndex];
+      if (!opt) return;
+      document.getElementById('amCardType').value = opt.dataset.cardtype || 'time';
+      document.getElementById('amTimes').value = opt.dataset.times || 0;
       document.getElementById('amDays').value = opt.dataset.days || 30;
       document.getElementById('amPt').value = opt.dataset.pt || 0;
       document.getElementById('amAmount').value = opt.dataset.price || 0;
-    });
+    };
+    sel.addEventListener('change', syncPlanDefaults);
+    syncPlanDefaults();
 
     document.getElementById('addMemForm').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -219,6 +237,8 @@
             name: document.getElementById('amName').value,
             phone: document.getElementById('amPhone').value,
             planName: sel.value,
+            cardType: document.getElementById('amCardType').value,
+            remainingTimes: Number(document.getElementById('amTimes').value),
             daysLeft: Number(document.getElementById('amDays').value),
             ptSessions: Number(document.getElementById('amPt').value),
             paidAmount: Number(document.getElementById('amAmount').value),
@@ -238,22 +258,36 @@
 
   function openRenewModal(member) {
     const plans = ui.dash.plans.filter((p) => p.enabled);
+    const isTimes = member.cardType === 'times';
     openModal(
       `RENEW // ${member.memberNo}`,
-      `续卡 / 充私教 — ${member.name}`,
+      `续卡 / 充次 / 私教 — ${member.name}`,
       `
         <form id="renewForm" class="stack-sm">
           <div>
             <label class="field-label white-muted" for="rnPreset">快捷套用卡项</label>
             <select id="rnPreset" class="field-input-dark">
-              <option value="" style="color:#000;">— 手动自定义天数/课时 —</option>
-              ${plans.map((p) => `<option value="${esc(p.name)}" data-days="${p.days_grant}" data-pt="${p.pt_grant}" data-price="${p.price}" style="color:#000;">${esc(p.name)}（+${p.days_grant}天 / +${p.pt_grant}节 / ¥${p.price}）</option>`).join('')}
+              <option value="" style="color:#000;">— 手动自定义天数 / 次数 / 课时 —</option>
+              ${plans.map((p) => `<option value="${esc(p.name)}" data-cardtype="${p.card_type || 'time'}" data-days="${p.days_grant}" data-times="${p.times_grant || 0}" data-pt="${p.pt_grant}" data-price="${p.price}" style="color:#000;">${esc(p.name)}（${p.card_type === 'times' ? `+${p.times_grant || 10}次` : `+${p.days_grant}天`} / ¥${p.price}）</option>`).join('')}
             </select>
+          </div>
+          <div class="grid-2">
+            <div>
+              <label class="field-label white-muted" for="rnCardType">卡类型</label>
+              <select id="rnCardType" class="field-input-dark">
+                <option value="time" ${!isTimes ? 'selected' : ''} style="color:#000;">时长卡（按天数）</option>
+                <option value="times" ${isTimes ? 'selected' : ''} style="color:#000;">次卡（扫码进场自动扣次）</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label white-muted" for="rnTimes">增加次数（次卡）</label>
+              <input id="rnTimes" type="number" class="field-input-dark" value="${isTimes ? 10 : 0}" min="0" />
+            </div>
           </div>
           <div class="grid-3">
             <div>
               <label class="field-label white-muted" for="rnDays">增加天数</label>
-              <input id="rnDays" type="number" class="field-input-dark" value="30" min="0" />
+              <input id="rnDays" type="number" class="field-input-dark" value="${isTimes ? 0 : 30}" min="0" />
             </div>
             <div>
               <label class="field-label white-muted" for="rnPt">增加私教节</label>
@@ -261,7 +295,7 @@
             </div>
             <div>
               <label class="field-label white-muted" for="rnAmount">实收金额(元)</label>
-              <input id="rnAmount" type="number" class="field-input-dark" value="268" min="0" />
+              <input id="rnAmount" type="number" class="field-input-dark" value="${isTimes ? 299 : 268}" min="0" />
             </div>
           </div>
           <div class="grid-2">
@@ -288,6 +322,8 @@
     sel.addEventListener('change', () => {
       const opt = sel.options[sel.selectedIndex];
       if (!opt.value) return;
+      document.getElementById('rnCardType').value = opt.dataset.cardtype || 'time';
+      document.getElementById('rnTimes').value = opt.dataset.times || 0;
       document.getElementById('rnDays').value = opt.dataset.days || 0;
       document.getElementById('rnPt').value = opt.dataset.pt || 0;
       document.getElementById('rnAmount').value = opt.dataset.price || 0;
@@ -300,8 +336,10 @@
           method: 'POST',
           body: JSON.stringify({
             planName: sel.value || undefined,
-            itemName: sel.value || '会籍/课时充值',
+            cardType: document.getElementById('rnCardType').value,
+            itemName: sel.value || (Number(document.getElementById('rnTimes').value) > 0 ? '次卡充值' : '会籍/课时充值'),
             addDays: Number(document.getElementById('rnDays').value),
+            addTimes: Number(document.getElementById('rnTimes').value),
             addPt: Number(document.getElementById('rnPt').value),
             amount: Number(document.getElementById('rnAmount').value),
             payMethod: document.getElementById('rnPay').value,
@@ -309,7 +347,102 @@
           }),
         });
         dlg.close();
-        toast(`已为 ${member.name} 完成续卡并记录财务流水`);
+        toast(`已为 ${member.name} 完成续卡/充次并记录财务流水`);
+        await loadDash();
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+  }
+
+  // Equipment Photo & Description Showcase Editor
+  function openEditZoneModal(zone) {
+    let uploadedUrl = zone.image_url || '/assets/wt-hero-barbell.jpg';
+    openModal(
+      `EQUIPMENT // ${zone.label_zh}`,
+      `编辑器械展示与实拍图 — ${zone.title}`,
+      `
+        <form id="zoneEditForm" class="stack-sm">
+          <div>
+            <label class="field-label white-muted">当前器械展示实拍图（小程序同步展示，不显示台数）</label>
+            <div style="display:flex;align-items:center;gap:12px;margin-top:6px;">
+              <img id="zePreview" src="${esc(uploadedUrl)}" alt="器械图" style="width:128px;height:86px;object-fit:cover;border-radius:12px;border:1px solid rgba(255,255,255,0.2);" />
+              <div class="stack-sm" style="flex:1;">
+                <input id="zeFile" type="file" accept="image/png,image/jpeg,image/webp" class="field-input-dark" style="padding:8px;" />
+                <div id="zeUploadHint" class="text-xs white-muted">支持直接选择实拍器械照片，自动压缩上传保存</div>
+              </div>
+            </div>
+          </div>
+          <div>
+            <label class="field-label white-muted" for="zeRack">主打器械名称</label>
+            <input id="zeRack" class="field-input-dark" required value="${esc(zone.rack_name || '')}" placeholder="例如：Hammer 竞赛卧推凳 / 史密斯架" />
+          </div>
+          <div>
+            <label class="field-label white-muted" for="zeDesc">器械亮点宣传介绍</label>
+            <textarea id="zeDesc" rows="3" class="field-input-dark" placeholder="像画册一样介绍本区器械特色...">${esc(zone.description || '')}</textarea>
+          </div>
+          <div>
+            <label class="field-label white-muted" for="zeMoves">推荐训练动作（选填）</label>
+            <input id="zeMoves" class="field-input-dark" value="${esc(zone.preset_moves || '')}" />
+          </div>
+          <button type="submit" class="btn btn-white btn-block" style="margin-top:8px;">保存器械实拍展示</button>
+        </form>
+      `
+    );
+
+    const fileInput = document.getElementById('zeFile');
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      const hint = document.getElementById('zeUploadHint');
+      hint.textContent = '正在压缩并上传实拍照片...';
+      try {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const img = new Image();
+            img.onload = () => {
+              const maxW = 1200;
+              const scale = img.width > maxW ? maxW / img.width : 1;
+              const c = document.createElement('canvas');
+              c.width = Math.round(img.width * scale);
+              c.height = Math.round(img.height * scale);
+              c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+              resolve(c.toDataURL('image/jpeg', 0.84));
+            };
+            img.onerror = () => resolve(reader.result);
+            img.src = reader.result;
+          };
+          reader.onerror = reject;
+          reader.readAsDataURL(file);
+        });
+        const up = await api('/api/admin/upload-image', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl }),
+        });
+        uploadedUrl = up.url;
+        document.getElementById('zePreview').src = uploadedUrl;
+        hint.textContent = '✓ 实拍照片上传成功，点击下方保存生效';
+      } catch (err) {
+        hint.textContent = '上传失败：' + err.message;
+      }
+    });
+
+    document.getElementById('zoneEditForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/admin/zones', {
+          method: 'POST',
+          body: JSON.stringify({
+            key: zone.muscle_key,
+            rackName: document.getElementById('zeRack').value,
+            description: document.getElementById('zeDesc').value,
+            presetMoves: document.getElementById('zeMoves').value,
+            imageUrl: uploadedUrl,
+          }),
+        });
+        dlg.close();
+        toast(`${zone.label_zh}区器械实拍展示已更新`);
         await loadDash();
       } catch (err) {
         toast(err.message);
@@ -489,6 +622,19 @@
           </div>
           <div class="grid-2">
             <div>
+              <label class="field-label white-muted" for="emCardType">卡类型</label>
+              <select id="emCardType" class="field-input-dark">
+                <option value="time" ${member.cardType !== 'times' ? 'selected' : ''} style="color:#000;">时长卡（按天数）</option>
+                <option value="times" ${member.cardType === 'times' ? 'selected' : ''} style="color:#000;">次卡（扫码进场自动扣次）</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label white-muted" for="emTimes">次卡剩余次数</label>
+              <input id="emTimes" type="number" class="field-input-dark" value="${member.remainingTimes || 0}" min="0" />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div>
               <label class="field-label white-muted" for="emDays">剩余天数</label>
               <input id="emDays" type="number" class="field-input-dark" value="${member.daysLeft}" min="0" />
             </div>
@@ -525,6 +671,8 @@
           body: JSON.stringify({
             name: document.getElementById('emName').value,
             status: document.getElementById('emStatus').value,
+            cardType: document.getElementById('emCardType').value,
+            remainingTimes: Number(document.getElementById('emTimes').value),
             daysLeft: Number(document.getElementById('emDays').value),
             ptSessions: Number(document.getElementById('emPt').value),
             planName: document.getElementById('emPlan').value,
@@ -711,6 +859,19 @@
           </div>
           <div class="grid-2">
             <div>
+              <label class="field-label white-muted" for="plCardType">卡类型</label>
+              <select id="plCardType" class="field-input-dark">
+                <option value="time" ${plan?.card_type !== 'times' ? 'selected' : ''} style="color:#000;">时长卡（按天有效）</option>
+                <option value="times" ${plan?.card_type === 'times' ? 'selected' : ''} style="color:#000;">次卡（按次扫码核销）</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label white-muted" for="plTimes">包含次数（次卡填写）</label>
+              <input id="plTimes" type="number" class="field-input-dark" value="${plan?.times_grant ?? 0}" min="0" />
+            </div>
+          </div>
+          <div class="grid-2">
+            <div>
               <label class="field-label white-muted" for="plDays">包含会籍天数</label>
               <input id="plDays" type="number" class="field-input-dark" value="${plan?.days_grant ?? 90}" min="0" />
             </div>
@@ -743,6 +904,8 @@
             tag: document.getElementById('plTag').value,
             price: Number(document.getElementById('plPrice').value),
             unit: document.getElementById('plUnit').value,
+            cardType: document.getElementById('plCardType').value,
+            timesGrant: Number(document.getElementById('plTimes').value),
             daysGrant: Number(document.getElementById('plDays').value),
             ptGrant: Number(document.getElementById('plPt').value),
             description: document.getElementById('plDesc').value,
@@ -894,8 +1057,8 @@
           <section class="glass-light r-3xl stack" style="padding:22px;">
             <div class="row" style="flex-wrap:wrap;">
               <div>
-                <div class="mono text-xs subtle">LIVE FLOOR CONTROL</div>
-                <h2 class="text-base bold" style="margin:2px 0 0;">实时调控在馆人数与 5 大肌群器械空位（即时同步 H5 &amp; 官网）</h2>
+                <div class="mono text-xs subtle">LIVE FLOOR &amp; EQUIPMENT SHOWCASE</div>
+                <h2 class="text-base bold" style="margin:2px 0 0;">实时在馆人数调控 &amp; 5 大肌群器械实拍画册（上传实拍图即时同步小程序）</h2>
               </div>
               <form id="quickCrowdForm" class="row-gap">
                 <label class="text-xs muted" for="qPeople">在馆人数</label>
@@ -903,18 +1066,15 @@
                 <button type="submit" class="btn btn-dark btn-sm">同步更新</button>
               </form>
             </div>
-            <div class="split-2" style="gap:10px;">
+            <div class="split-2" style="gap:12px;">
               ${zones.map((z) => `
-                <div class="row" style="background:rgba(255,255,255,0.78);border:1px solid rgba(13,13,16,0.06);border-radius:14px;padding:11px 14px;">
-                  <div>
+                <div class="row" style="background:rgba(255,255,255,0.82);border:1px solid rgba(13,13,16,0.06);border-radius:16px;padding:12px;gap:12px;">
+                  <img src="${esc(z.image_url || '/assets/wt-hero-barbell.jpg')}" alt="${esc(z.title)}" style="width:78px;height:58px;object-fit:cover;border-radius:10px;flex-shrink:0;" />
+                  <div style="flex:1;min-width:0;">
                     <div class="text-sm bold">${esc(z.title)}</div>
-                    <div class="text-xs muted">${esc(z.rack_name)}</div>
+                    <div class="text-xs muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(z.rack_name)}</div>
                   </div>
-                  <div class="row-gap">
-                    <button type="button" data-zkey="${z.muscle_key}" data-zval="${Math.max(0, z.free_count - 1)}" class="btn btn-soft btn-sm">-</button>
-                    <span class="mono bold tnum" style="min-width:46px;text-align:center;">${z.free_count}/${z.total_count}</span>
-                    <button type="button" data-zkey="${z.muscle_key}" data-zval="${Math.min(z.total_count, z.free_count + 1)}" class="btn btn-soft btn-sm">+</button>
-                  </div>
+                  <button type="button" data-zedit="${z.muscle_key}" class="btn btn-dark btn-sm" style="flex-shrink:0;">📷 传图 / 编辑</button>
                 </div>
               `).join('')}
             </div>
@@ -963,13 +1123,16 @@
           <div class="table-wrap">
             <table class="wt-table">
               <thead>
-                <tr><th>编号</th><th>会员</th><th>状态</th><th>会籍 &amp; 备注</th><th>剩余天数</th><th>私教课时</th><th>SBD 总重</th><th style="text-align:right;">操作</th></tr>
+                <tr><th>编号</th><th>会员</th><th>状态</th><th>会籍 &amp; 备注</th><th>剩余权益（天/次）</th><th>私教课时</th><th style="text-align:right;">操作</th></tr>
               </thead>
               <tbody>
-                ${filtered.length === 0 ? `<tr><td colspan="8" class="muted" style="text-align:center;padding:28px;">没有匹配的会员记录</td></tr>` : filtered.map((m) => {
+                ${filtered.length === 0 ? `<tr><td colspan="7" class="muted" style="text-align:center;padding:28px;">没有匹配的会员记录</td></tr>` : filtered.map((m) => {
+                  const isTimes = m.cardType === 'times';
+                  const exhausted = isTimes ? (m.remainingTimes <= 0) : (m.daysLeft <= 0);
+                  const low = isTimes ? (m.remainingTimes > 0 && m.remainingTimes <= 2) : (m.daysLeft > 0 && m.daysLeft <= 15);
                   const badge = m.status === 'paused'
                     ? '<span class="tag tag-warn">已停卡</span>'
-                    : (m.daysLeft <= 0 ? '<span class="tag tag-danger">已到期</span>' : (m.daysLeft <= 15 ? '<span class="tag tag-warn">即将到期</span>' : '<span class="tag tag-ok">正常</span>'));
+                    : (exhausted ? '<span class="tag tag-danger">已用完/到期</span>' : (low ? '<span class="tag tag-warn">即将用完</span>' : '<span class="tag tag-ok">正常</span>'));
                   return `
                     <tr>
                       <td class="mono bold">${esc(m.memberNo)}</td>
@@ -979,17 +1142,16 @@
                       </td>
                       <td>${badge}</td>
                       <td>
-                        <div>${esc(m.planName)}</div>
+                        <div>${esc(m.planName)} ${isTimes ? '<span class="tag" style="background:#dbeafe;color:#1d4ed8;">次卡</span>' : ''}</div>
                         ${m.notes ? `<div class="text-xs subtle">${esc(m.notes)}</div>` : ''}
                       </td>
-                      <td class="mono bold tnum">${m.daysLeft} 天</td>
+                      <td class="mono bold tnum">${isTimes ? `剩 ${m.remainingTimes} 次` : `${m.daysLeft} 天`}</td>
                       <td class="mono tnum">${m.ptSessions} 节</td>
-                      <td class="mono tnum">${m.sbdTotal} kg</td>
                       <td style="text-align:right;white-space:nowrap;">
                         <button type="button" data-m-profile="${m.id}" class="btn btn-dark btn-sm">消课/体测</button>
-                        <button type="button" data-m-renew="${m.id}" class="btn btn-soft btn-sm">续卡</button>
+                        <button type="button" data-m-renew="${m.id}" class="btn btn-soft btn-sm">${isTimes ? '充次' : '续卡'}</button>
                         <button type="button" data-m-edit="${m.id}" class="btn btn-outline btn-sm">编辑</button>
-                        <button type="button" data-m-in="${m.id}" class="btn btn-outline btn-sm">入馆</button>
+                        <button type="button" data-m-in="${m.id}" class="btn btn-outline btn-sm">${isTimes ? '扣次入馆' : '入馆'}</button>
                       </td>
                     </tr>
                   `;
@@ -1478,15 +1640,10 @@
       });
     }
 
-    document.querySelectorAll('[data-zkey]').forEach((b) => {
-      b.addEventListener('click', async () => {
-        try {
-          await api('/api/admin/zones', {
-            method: 'POST',
-            body: JSON.stringify({ key: b.dataset.zkey, freeCount: Number(b.dataset.zval) }),
-          });
-          await loadDash();
-        } catch (err) { toast(err.message); }
+    document.querySelectorAll('[data-zedit]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const z = (ui.dash.zones || []).find((x) => x.muscle_key === b.dataset.zedit);
+        if (z) openEditZoneModal(z);
       });
     });
 

@@ -191,8 +191,14 @@ ensureColumn('users', 'status', "TEXT NOT NULL DEFAULT 'active'");
 ensureColumn('users', 'notes', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('users', 'wx_openid', 'TEXT');
 db.exec('CREATE INDEX IF NOT EXISTS idx_users_wx_openid ON users(wx_openid)');
+ensureColumn('users', 'card_type', "TEXT NOT NULL DEFAULT 'time'");
+ensureColumn('users', 'remaining_times', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('equipment_zones', 'image_url', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('equipment_zones', 'description', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('plans', 'days_grant', 'INTEGER NOT NULL DEFAULT 30');
 ensureColumn('plans', 'pt_grant', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('plans', 'card_type', "TEXT NOT NULL DEFAULT 'time'");
+ensureColumn('plans', 'times_grant', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('plans', 'enabled', 'INTEGER NOT NULL DEFAULT 1');
 
 function getBeijingDateStr(now = new Date()) {
@@ -387,6 +393,29 @@ function seedIfEmpty() {
       ins.run(demoUser.id, 'quads', '颈后杠铃深蹲', 130, 5, 5, 3250, '-3 days');
     }
   }
+  // 为器械区补齐默认实拍展示图与介绍文案（已自定义过的绝不覆盖）
+  const defaultZoneVisuals = [
+    ['chest', '/assets/wt-hero-barbell.jpg', '配备专业竞赛级卧推架、上斜/平板推胸器与可调哑铃凳，轨迹顺滑稳固，专注胸部力量塑形。'],
+    ['lats', '/assets/wt-iron-rack.jpg', '涵盖高位下拉、坐姿划船、助力引体与自由杠铃硬拉区，满足背部宽度与厚度全面训练。'],
+    ['quads', '/assets/wt-athlete-strength.jpg', '专业深蹲架、哈克深蹲、倒蹬机与腿屈伸组合，提供稳固安全保护杆，练腿无顾虑。'],
+    ['shoulders', '/assets/wt-iron-macro.jpg', '全套 2.5–60kg 滚花包胶哑铃墙、坐姿推肩与飞鸟器械，精准雕琢立体肩部线条。'],
+    ['core', '/assets/wt-hero-barbell.jpg', '独立功能训练区配备龙门架、壶铃、悬垂举腿架与核心稳态垫，兼顾力量与体态核心。'],
+  ];
+  const fillZoneStmt = db.prepare(`
+    UPDATE equipment_zones
+    SET image_url = CASE WHEN image_url = '' THEN ? ELSE image_url END,
+        description = CASE WHEN description = '' THEN ? ELSE description END
+    WHERE muscle_key = ?
+  `);
+  defaultZoneVisuals.forEach(([k, img, desc]) => fillZoneStmt.run(img, desc, k));
+
+  // 若卡种表尚未包含次卡方案，幂等补入「顽铁 10 次畅练卡」供门店直接使用或改价
+  if (!db.prepare("SELECT id FROM plans WHERE code = 'times10'").get()) {
+    db.prepare(`
+      INSERT INTO plans (code, tag, name, price, unit, days_grant, pt_grant, card_type, times_grant, description, featured, enabled, sort_order)
+      VALUES ('times10', 'FLEX PASS', '顽铁 10 次畅练卡', 299, '/10次', 180, 0, 'times', 10, '半年内灵活到店核销 10 次，进场扫码自动扣次，适合每周 1–2 练', 0, 1, 2)
+    `).run();
+  }
 }
 
 seedIfEmpty();
@@ -403,7 +432,9 @@ function sanitizeUser(row) {
     status: row.status || 'active',
     notes: row.notes || '',
     planName: row.plan_name,
+    cardType: row.card_type || 'time',
     daysLeft: row.days_left,
+    remainingTimes: Number(row.remaining_times || 0),
     ptSessions: row.pt_sessions,
     weeklyVolume: row.weekly_volume,
     streakDays: row.streak_days,
